@@ -14,9 +14,10 @@ export function frayPanel(ship, panelIdx, amount) {
   ship.panels[panelIdx] = Math.max(0, ship.panels[panelIdx] - amount);
 }
 
-// Mend every panel evenly — a loomyard re-weave or a field mend:
-// totalGain is the whole-sail percentage the mend is worth.
-export function mendEvenly(ship, totalGain) {
+// mendSailWithFibre: mend every panel evenly with loom fiber — a
+// loomyard re-weave (1 fiber = +7% total) or a field mend with
+// needle and thread (3 fibers = +10% total, X key).
+export function mendSailWithFibre(ship, totalGain) {
   const gain = totalGain / ship.panels.length;
   ship.panels = ship.panels.map((p) => Math.min(100, p + gain));
 }

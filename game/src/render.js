@@ -10,13 +10,13 @@ import {
   STAR_X, STAR_Y, PX_PER_AU, HEAT_FRAY_K,
 } from './config.js';
 import { planetPos, pickupPos, sectorOf } from './sectors.js';
-import { isWorldOpen, discoveryCount } from './discoveries.js';
+import { isWorldOpen, discoveryCount, rarityBySectorDistance } from './discoveries.js';
 import { sailIntegrity } from './sailIntegrity.js';
 import { nearestStation } from './flight.js';
 import { ledgerLines } from './discoveryLog.js';
 import { routeSummary } from './routePlanner.js';
 import { lightPrice, orePrice, sungasPrice, DATA_PRICE, MEND_PER_FIBER } from './config.js';
-import { UPGRADE_KEYS } from './ui.js';
+import { UPGRADE_KEYS } from './hud.js';
 
 const TOP_H = 46;
 const SIDE_W = 300;
@@ -220,6 +220,14 @@ function drawPlanet(ctx, state, w, sx, sy) {
   ctx.textAlign = 'center';
   ctx.fillStyle = open ? '#e6eeff' : '#7a8aa5';
   ctx.fillText(w.name.toUpperCase(), sx, sy - w.r - 12);
+  // the far worlds wear their rarity on the chart — RARE gold,
+  // MYTHIC pink — so distance itself reads as value
+  const rarity = rarityBySectorDistance(w);
+  if (open && rarity !== 'COMMON') {
+    ctx.font = 'bold 9px monospace';
+    ctx.fillStyle = rarity === 'MYTHIC' ? '#ff8ad8' : '#ffd34d';
+    ctx.fillText('◆ ' + rarity, sx, sy - w.r - 24);
+  }
   ctx.font = '10px monospace';
   ctx.fillStyle = '#8fa8c8';
   ctx.fillText(w.au.toFixed(2) + ' AU • ' + SECTORS[w.sector].name, sx, sy + w.r + 16);
@@ -238,57 +246,78 @@ function drawShipShape(ctx, state, sx, sy, scale) {
   const sail = sailIntegrity(ship);
   ctx.save();
   ctx.translate(sx, sy);
+  ctx.rotate(ship.angle || 0);
   ctx.scale(scale, scale);
-  // woven sail: six vertical panels, crosshatched, tinted by damage
-  const sw = 46, sh = 40;
+  // the woven sail: one big lateen triangle on a mast — six woven
+  // strips from mast to leech, crosshatched, tinted by each panel's
+  // integrity; a worn panel's threads bite into the trailing edge.
+  const mastTop = -40, base = 8, leech = 34;
   for (let i = 0; i < 6; i++) {
     const v = ship.panels[i];
-    const px = -sw / 2 + (sw / 6) * i;
+    const x0 = (leech / 6) * i, x1 = (leech / 6) * (i + 1);
+    const top0 = mastTop + ((base - mastTop) / leech) * x0;
+    const top1 = mastTop + ((base - mastTop) / leech) * x1;
+    const bite = v < 55 ? (55 - v) / 55 * 5 : 0;
     const hue = v > 60 ? '150,200,255' : v > 30 ? '255,179,71' : '255,93,93';
-    ctx.fillStyle = 'rgba(' + hue + ',0.30)';
+    ctx.fillStyle = 'rgba(' + hue + ',0.34)';
     ctx.beginPath();
-    ctx.moveTo(px, -sh);
-    ctx.lineTo(px + sw / 6, -sh + 4);
-    ctx.lineTo(px + sw / 6, 2);
-    ctx.lineTo(px, 2);
+    ctx.moveTo(0, mastTop);
+    ctx.lineTo(x1, top1 - bite);
+    ctx.lineTo(x1, base);
+    ctx.lineTo(x0, base);
+    ctx.lineTo(x0, top0);
     ctx.closePath();
     ctx.fill();
-    ctx.strokeStyle = 'rgba(230,238,255,0.35)';
+    // the weave: two cross threads per strip
+    ctx.strokeStyle = 'rgba(230,238,255,0.30)';
     ctx.beginPath();
-    for (let k = 1; k < 3; k++) {
-      ctx.moveTo(px + 1, -sh + (sh / 3) * k);
-      ctx.lineTo(px + sw / 6 - 1, -sh + (sh / 3) * k + 1);
+    for (let k = 1; k <= 2; k++) {
+      const yy = mastTop + ((base - mastTop) * k) / 3;
+      ctx.moveTo(x0 + 1, yy + (x0 / leech) * 14);
+      ctx.lineTo(x1 - 1, yy + (x1 / leech) * 14);
     }
     ctx.stroke();
-    // frayed threads hang off a torn panel
+    // frayed threads hang off a torn strip's edge
     if (v < 55) {
-      ctx.strokeStyle = 'rgba(255,120,120,0.8)';
+      ctx.strokeStyle = 'rgba(255,120,120,0.85)';
       ctx.beginPath();
       for (let t = 0; t < 3; t++) {
-        const tx = px + 2 + t * 3;
-        ctx.moveTo(tx, 2);
-        ctx.lineTo(tx + (t - 1) * 2, 2 + 4 + (55 - v) / 8);
+        const fx = x0 + 1.5 + t * 2;
+        const fy = mastTop + ((base - mastTop) / leech) * fx;
+        ctx.moveTo(fx, fy);
+        ctx.lineTo(fx + (t - 1) * 2, fy + 4 + (55 - v) / 9);
       }
       ctx.stroke();
     }
   }
+  // sail outline + mast
   ctx.strokeStyle = '#e6eeff';
-  ctx.strokeRect(-sw / 2, -sh, sw, sh + 2);
-  // hull
+  ctx.beginPath();
+  ctx.moveTo(0, mastTop);
+  ctx.lineTo(leech, base);
+  ctx.lineTo(0, base);
+  ctx.closePath();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(0, mastTop - 3);
+  ctx.lineTo(0, base + 4);
+  ctx.stroke();
+  // hull, slung under the mast
   ctx.fillStyle = '#dfe8fa';
   ctx.beginPath();
-  ctx.moveTo(14, 8);
-  ctx.lineTo(-10, 2);
-  ctx.lineTo(-14, 12);
-  ctx.lineTo(8, 14);
+  ctx.moveTo(16, 12);
+  ctx.lineTo(0, 8);
+  ctx.lineTo(-13, 10);
+  ctx.lineTo(-9, 16);
+  ctx.lineTo(10, 16);
   ctx.closePath();
   ctx.fill();
   if (ship.thrusting) {
     ctx.fillStyle = '#ffb347';
     ctx.beginPath();
-    ctx.moveTo(-14, 6);
-    ctx.lineTo(-26 - Math.random() * 8, 9);
-    ctx.lineTo(-14, 12);
+    ctx.moveTo(-13, 10);
+    ctx.lineTo(-25 - Math.random() * 8, 13);
+    ctx.lineTo(-13, 16);
     ctx.closePath();
     ctx.fill();
   }
@@ -457,7 +486,8 @@ function drawWorld(ctx, state) {
       const next = w.surveyed < 50 ? w.discoveries[0] : w.discoveries[1];
       ctx.fillText((w.surveyed < 50 ? 'OUTER DISCOVERY: ' : 'DEEP DISCOVERY: ') + next.name, cx + 10, cy + 38);
       ctx.fillStyle = '#e8b4f0';
-      ctx.fillText('100% shakes loose ' + w.fiber + ' loom fiber', cx + 10, cy + 52);
+      const rw = rarityBySectorDistance(w);
+      ctx.fillText((rw === 'COMMON' ? '' : '◆ ' + rw + ' • ') + '100% shakes loose ' + w.fiber + ' loom fiber', cx + 10, cy + 52);
     }
   }
   drawShipShape(ctx, state, state.ship.x, state.ship.y, 1);
@@ -702,6 +732,47 @@ function drawLanding(ctx, state) {
   ctx.textAlign = 'left';
 }
 
+
+// drawSailProfile: a compact cross-section strip — the THREADBARE in
+// profile (mast, triangular sail, hull) beside the six panel bars.
+function drawSailProfile(ctx, state, x, y, w) {
+  ctx.fillStyle = '#ffd34d';
+  ctx.font = 'bold 12px monospace';
+  ctx.fillText('SAIL CROSS-SECTION — SAIL ' + sailIntegrity(state.ship).toFixed(1) + '%', x, y + 4);
+  ctx.strokeStyle = '#e6eeff';
+  ctx.beginPath();
+  ctx.moveTo(x + 26, y + 14);
+  ctx.lineTo(x + 62, y + 52);
+  ctx.lineTo(x + 26, y + 52);
+  ctx.closePath();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x + 26, y + 11);
+  ctx.lineTo(x + 26, y + 58);
+  ctx.stroke();
+  ctx.fillStyle = '#dfe8fa';
+  ctx.beginPath();
+  ctx.moveTo(x + 44, y + 58);
+  ctx.lineTo(x + 28, y + 54);
+  ctx.lineTo(x + 16, y + 56);
+  ctx.lineTo(x + 20, y + 62);
+  ctx.lineTo(x + 40, y + 62);
+  ctx.closePath();
+  ctx.fill();
+  state.ship.panels.forEach((v, i) => {
+    const bx = x + 96 + (i % 3) * 300, by = y + 16 + Math.floor(i / 3) * 24;
+    ctx.fillStyle = '#8fa8c8';
+    ctx.font = '11px monospace';
+    ctx.fillText('PANEL ' + (i + 1), bx, by + 4);
+    ctx.fillStyle = 'rgba(120,140,170,0.25)';
+    ctx.fillRect(bx + 62, by - 6, 180, 9);
+    ctx.fillStyle = v > 60 ? '#7dd87d' : v > 30 ? '#ffb347' : '#ff5d5d';
+    ctx.fillRect(bx + 62, by - 6, (180 * v) / 100, 9);
+    ctx.fillStyle = '#e6eeff';
+    ctx.fillText(Math.round(v) + '%', bx + 250, by + 4);
+  });
+}
+
 function drawAtlas(ctx, state) {
   ctx.fillStyle = 'rgba(3,6,16,0.9)';
   ctx.fillRect(0, 0, VIEW_W, VIEW_H);
@@ -722,7 +793,8 @@ function drawAtlas(ctx, state) {
       ctx.fillText(wd.name, cx, ty);
       ctx.fillStyle = '#8fa8c8';
       ctx.font = '11px monospace';
-      ctx.fillText(wd.au.toFixed(2) + ' AU • ' + SECTORS[wd.sector].name + ' • ' + Math.round(wd.surveyed) + '%', cx + 130, ty);
+      const rar = rarityBySectorDistance(wd);
+      ctx.fillText(wd.au.toFixed(2) + ' AU • ' + SECTORS[wd.sector].name + (rar === 'COMMON' ? '' : ' • ◆ ' + rar) + ' • ' + Math.round(wd.surveyed) + '%', cx + 130, ty);
       ty += 15;
       for (const d of wd.discoveries) {
         ctx.fillStyle = d.found ? '#c07dff' : '#55617a';
@@ -732,6 +804,9 @@ function drawAtlas(ctx, state) {
       ty += 10;
     }
   }
+  // sail cross-section: the ship in profile, integrity by panel —
+  // the same six numbers the shear is eating, drawn as structure
+  drawSailProfile(ctx, state, x + 20, y + h - 196, w - 40);
   let ty = y + h - 118;
   ctx.fillStyle = '#ffd34d';
   ctx.font = 'bold 12px monospace';

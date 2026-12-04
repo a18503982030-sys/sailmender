@@ -20,6 +20,15 @@ export function discoveryCount(world) {
 }
 
 // Rich outer worlds unlock as the Atlas fills: gated by discoveries.
+// rarityBySectorDistance: the farther out a world orbits, the rarer
+// what it hides — Choir Deep worlds are RARE, Kestrel Expanse worlds
+// MYTHIC, and the atlas pays out in that order.
+export function rarityBySectorDistance(w) {
+  if (w.sector >= 3) return 'MYTHIC';
+  if (w.sector === 2) return 'RARE';
+  return 'COMMON';
+}
+
 export function isWorldOpen(world, w) {
   if (w.orbit <= 1100) return true;
   const found = discoveryCount(world);
