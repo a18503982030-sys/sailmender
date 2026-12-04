@@ -1,11 +1,11 @@
-// EMBERLIGHT SURVEY — main.js: state, the game loop and the rules that
-// tie the systems together: the Sol clock, the flare tide, the Void Choir
-// raider, pickups, docking and the end of the run.
-import { SOL_SECONDS, TOTAL_SOLS, KEYS, fuelPrice } from './config.js';
-import { buildWorld, surveyedCount, isWorldOpen } from './world.js';
-import { newShip, updateShip, nearestStation, shipUpgrades } from './ship.js';
-import { startScan, updateScan } from './scan.js';
-import { newProgress, tickMissions, setMission, addMission, buyUpgrade, grantAchievement } from './missions.js';
+// SAILMENDER — main.js: state, the game loop and the rules that tie
+// the systems together: the Sol clock, the flare tide, the Unravellers,
+// pickups, docking, landing, the sail fray and the end of the run.
+import { SOL_SECONDS, TOTAL_SOLS, KEYS, FIELD_MEND_FIBER, FIELD_MEND_GAIN, LAND_MAX_SPEED, STAR_X, STAR_Y } from './config.js';
+import { buildWorld, planetPos, pickupPos, discoveryCount } from './world.js';
+import { newShip, updateShip, nearestStation, nearestPlanet, sailIntegrity, shipUpgrades } from './ship.js';
+import { startScan, updateScan, foundDiscovery } from './scan.js';
+import { newProgress, tickMissions, setMission, grantMedal } from './missions.js';
 import { addLog } from './log.js';
 import { sfx, ensureAudio, toggleMute } from './audio.js';
 import { render } from './render.js';
@@ -21,13 +21,13 @@ export function createState() {
     time: 0,
     sol: 1,
     solTimeLeft: SOL_SECONDS,
-    fuel: 100,
-    fuelMax: 100,
+    light: 100,
     credits: 120,
     ore: 0,
-    helium: 0,
+    sungas: 0,
     data: 0,
-    ship: newShip(380, 1150),
+    fiber: 2,
+    ship: newShip(1550, 1240),
     world,
     navTarget: null,
     scan: { active: false, x: 0, y: 0, r: 0, maxR: 0 },
@@ -35,274 +35,295 @@ export function createState() {
     log: [],
     flash: '',
     flashT: 0,
-    missions: progress.missions,
-    upgrades: progress.upgrades,
-    achievements: progress.achievements,
-    stats: { fuelBurned: 0, oreMined: 0, heliumMined: 0, dataSold: 0, scans: 0, discoveries: 0, anomalies: 0, missionsDone: 0, upgradesOwned: 0 },
-    raider: { active: false, x: 2700, y: 900, vx: 0, vy: 0, angle: 0, chasing: false, stealCd: 0, warned: false },
-    cam: { x: 0, y: 0 },
-    speed: 0,
     shopStation: null,
-    shopRows: [],
-    endReason: '',
-    strandedT: 0,
-    frozen: false,
+    landing: null,
+    endReason: null,
+    camX: 0,
+    camY: 0,
+    raider: { active: false, x: 0, y: 0, vx: 0, vy: 0, warned: false, stripped: false, chaseT: 0 },
+    stats: {
+      lightBurned: 0, oreGathered: 0, sungasGathered: 0, scans: 0,
+      discoveries: 0, sales: 0, dataDelivered: 0, outran: 0, frayTotal: 0,
+    },
+    ...progress,
   };
-  state.log = [{ sol: 1, text: 'Emberlight Station: fuel 8cr/10u, ore 12cr, helium 30cr. The tide rises every Sol.' }];
+  addLog(state, 'Cast off aboard the THREADBARE — a sail woven by hand.');
   return state;
 }
 
-const fx = {
-  discovery(state, w) {
-    const rich = w.helium >= 6 ? 'HELIUM-3 RICH' : w.ore >= 9 ? 'ORE RICH' : 'CHARTED';
-    state.banner = { text: 'DISCOVERED: ' + w.name.toUpperCase() + ' — ' + rich, sub: '+3 survey data  •  ' + surveyedCount(state.world) + ' / 14 worlds surveyed', t: 3.2 };
-    addLog(state, 'Discovered ' + w.name + ' — ' + rich.toLowerCase() + ' (+3 data).');
-    sfx.discovery();
-    grantAchievement(state, 'firstscan');
-  },
-  anomaly(state, a) {
-    state.banner = { text: 'ANOMALY CHARTED', sub: '+5 survey data  •  the sector keeps secrets', t: 3.0 };
-    addLog(state, 'Anomaly charted at ' + Math.round(a.x) + ', ' + Math.round(a.y) + ' (+5 data).');
-    setMission(state, 'anomaly', 1);
-    sfx.discovery();
-  },
-  emptyScan(state) {
-    state.flash = 'Scan clear — nothing new in range. Fly further out.';
-    state.flashT = 2.5;
-  },
-};
-
-function startRun(state) {
-  const fresh = createState();
-  Object.assign(state, fresh);
-  state.mode = 'play';
-  addLog(state, 'Left Emberlight Station. Survey the sector before Sol 6 ends.');
-  sfx.dock();
+function makeFx(state) {
+  return {
+    banner(title, sub) { state.banner = { title, sub, t: 0 }; },
+    log(text) { addLog(state, text); },
+    sfx(name) { sfx(name); },
+    achievement(id) { grantMedal(state, id, this); },
+  };
 }
 
-function endRun(state, reason) {
+function endRun(state, fx, reason) {
   if (state.mode === 'end') return;
   state.mode = 'end';
   state.endReason = reason;
-  if (reason === 'atlas') grantAchievement(state, 'atlas');
-  if (reason === 'time' && state.fuel > 0) grantAchievement(state, 'survivor');
-  addLog(state, reason === 'atlas' ? 'Atlas complete — all 14 worlds surveyed.' : 'Run over: ' + reason + '.');
+  if (reason === 'survivor' || reason === 'atlas') grantMedal(state, 'survivor', fx);
+  fx.sfx('end');
 }
 
-function nextSol(state) {
-  if (state.sol >= TOTAL_SOLS) { endRun(state, 'time'); return; }
-  state.sol += 1;
-  state.solTimeLeft = SOL_SECONDS;
-  const up = shipUpgrades(state);
-  const tax = up.plating ? 2 : 5;
-  state.fuel = Math.max(0, state.fuel - tax);
-  state.banner = { text: 'SOL ' + state.sol + ' — THE TIDE RISES', sub: 'Fuel now ' + fuelPrice(state.sol) + 'cr/10u  •  flare tax -' + tax + ' fuel', t: 3.2 };
-  addLog(state, 'Sol ' + state.sol + ': fuel price now ' + fuelPrice(state.sol) + 'cr/10u. Flare tax -' + tax + ' fuel.');
-  sfx.alarm();
+export function finalScore(state) {
+  const medals = state.medals.filter((a) => a.earned).length;
+  const stars = state.world.worlds.reduce((n, w) => n + Math.round(w.surveyed / 20), 0);
+  return state.credits
+    + state.missions.filter((m) => m.done).length * 100
+    + stars * 10
+    + medals * 40
+    + Math.round(sailIntegrity(state.ship)) * 2;
 }
 
-function updateRaider(state, dt) {
+function spawnRaider(state) {
+  const a = Math.random() * Math.PI * 2;
+  state.raider = {
+    active: true, warned: false, stripped: false, chaseT: 0,
+    x: state.ship.x + Math.cos(a) * 700,
+    y: state.ship.y + Math.sin(a) * 700,
+    vx: 0, vy: 0,
+  };
+  addLog(state, 'The Unravellers are unpicking a course toward you.');
+}
+
+function updateRaider(state, dt, fx) {
   const r = state.raider;
-  if (state.sol < 2 && !r.active) return;
   if (!r.active) {
-    r.active = true;
-    r.x = state.ship.x + 700; r.y = state.ship.y - 300;
-    addLog(state, 'WARNING — VOID CHOIR raider sighted in the Far Belt.');
+    if (state.sol >= 2 && Math.random() < dt * 0.008) spawnRaider(state);
+    return;
   }
   const dx = state.ship.x - r.x, dy = state.ship.y - r.y;
-  const dist = Math.hypot(dx, dy);
-  const speed = 130 + state.sol * 8;
-  if (dist < 520) {
-    r.chasing = true;
-    r.vx = (dx / dist) * speed; r.vy = (dy / dist) * speed;
+  const d = Math.hypot(dx, dy) || 1;
+  r.vx += (dx / d) * 150 * dt;
+  r.vy += (dy / d) * 150 * dt;
+  const sp = Math.hypot(r.vx, r.vy);
+  const cap = 235;
+  if (sp > cap) { r.vx *= cap / sp; r.vy *= cap / sp; }
+  r.x += r.vx * dt;
+  r.y += r.vy * dt;
+  r.chaseT += dt;
+  const shipSpeed = Math.hypot(state.ship.vx, state.ship.vy);
+  if (d < 300 && !r.warned) {
+    r.warned = true;
+    fx.banner('THE UNRAVELLERS', 'They are unpicking your wake — outrun them or carry a Guard Selvage.');
+    fx.sfx('warn');
+  }
+  if (d < 46 && !r.stripped) {
+    r.stripped = true;
+    const up = shipUpgrades(state);
+    if (up.shield) {
+      fx.log('The Unravellers reached you — the Guard Selvage held.');
+    } else {
+      const lostFiber = Math.min(state.fiber, 4);
+      const lostOre = Math.min(state.ore, 5);
+      state.fiber -= lostFiber;
+      state.ore -= lostOre;
+      fx.banner('SAIL UNPICKED', 'The Unravellers stripped ' + lostFiber + ' fiber and ' + lostOre + ' ore.');
+      fx.log('Unravellers stripped ' + lostFiber + ' fiber, ' + lostOre + ' ore.');
+      fx.sfx('hit');
+    }
+  }
+  if ((shipSpeed > 245 && d > 420) || r.chaseT > 45) {
+    r.active = false;
+    if (r.warned && shipSpeed > 200) {
+      state.stats.outran += 1;
+      grantMedal(state, 'choirdodger', fx);
+      fx.log('Outran the Unravellers.');
+    }
+  }
+}
+
+function updatePickups(state, fx) {
+  const up = shipUpgrades(state);
+  for (const p of state.world.pickups) {
+    if (p.taken) continue;
+    const pos = pickupPos(state.world, p);
+    const d = Math.hypot(pos.x - state.ship.x, pos.y - state.ship.y);
+    if (d >= 30) continue;
+    if (p.kind === 'ore') {
+      if (state.ore >= up.oreCap) { state.flash = 'Ore pockets full.'; continue; }
+      state.ore += 1; state.stats.oreGathered += 1;
+    } else if (p.kind === 'sungas') {
+      if (state.sungas >= up.sungasCap) { state.flash = 'Sungas cells full.'; continue; }
+      state.sungas += 1; state.stats.sungasGathered += 1;
+    } else {
+      state.fiber += 1;
+      fx.log('Gathered a tuft of loom fiber (+1).');
+    }
+    p.taken = true;
+    fx.sfx('pickup');
+  }
+}
+
+export function landOn(state, w, fx) {
+  state.mode = 'landing';
+  state.landing = w;
+  if (!w.discoveries[0].found) foundDiscovery(state, w, 0, fx);
+  if (!w.discoveries[1].found) foundDiscovery(state, w, 1, fx);
+  if (!w.landed) {
+    w.landed = true;
+    state.fiber += w.fiber;
+    addLog(state, 'Landed on ' + w.name + ' — gathered ' + w.fiber + ' loom fiber.');
   } else {
-    r.chasing = false;
-    const wx = 2700 + 300 * Math.sin(state.time * 0.1);
-    const wy = 1100 + 300 * Math.cos(state.time * 0.13);
-    const px = wx - r.x, py = wy - r.y, pd = Math.hypot(px, py) || 1;
-    r.vx = (px / pd) * 90; r.vy = (py / pd) * 90;
+    addLog(state, 'Landed on ' + w.name + '.');
   }
-  r.x += r.vx * dt; r.y += r.vy * dt;
-  r.angle = Math.atan2(r.vy, r.vx) + Math.PI / 2;
-  // Caught: the Choir strips cargo unless the shield is fitted.
-  if (dist < 60) {
-    r.stealCd -= dt;
-    if (r.stealCd <= 0) {
-      r.stealCd = 1.2;
-      const shield = state.upgrades.some((u) => u.id === 'shield' && u.owned);
-      if (!shield && (state.ore > 0 || state.credits > 0)) {
-        if (state.ore > 0) { state.ore -= 1; state.stats.oreMined = Math.max(0, state.stats.oreMined - 1); }
-        else state.credits = Math.max(0, state.credits - 15);
-        state.flash = 'VOID CHOIR stripped your cargo! Shield or speed beats them.';
-        state.flashT = 2.5;
-        sfx.alarm();
-      }
-    }
-  }
-  // Outrun: fast and pulling away while chased.
-  if (r.chasing && state.speed > 230 && dist > 300 && dist < 520) {
-    setMission(state, 'outrun', 1);
-    grantAchievement(state, 'choirdodger');
-  }
+  fx.sfx('survey');
 }
 
-function updatePickups(state) {
-  const capOre = state.upgrades.some((u) => u.id === 'cargo' && u.owned) ? 65 : 40;
-  const capHe = state.upgrades.some((u) => u.id === 'cargo' && u.owned) ? 35 : 20;
-  for (const f of state.world.oreFields) {
-    if (f.taken) continue;
-    if (Math.hypot(state.ship.x - f.x, state.ship.y - f.y) < 24) {
-      if (f.kind === 'ore' && state.ore < capOre) {
-        f.taken = true; state.ore += 1; state.stats.oreMined += 1;
-        addMission(state, 'ore10', 1);
-        sfx.pickup();
-      } else if (f.kind === 'helium' && state.helium < capHe) {
-        f.taken = true; state.helium += 1; state.stats.heliumMined += 1;
-        addMission(state, 'helium5', 1);
-        sfx.pickup();
-      }
-    }
-  }
-}
-
-function updateSurveyProximity(state, dt) {
-  for (const w of state.world.worlds) {
-    if (w.surveyed >= 100) continue;
-    if (!isWorldOpen(state, w)) continue;
-    const d = Math.hypot(state.ship.x - w.x, state.ship.y - w.y);
-    if (d < w.radius + 40) {
-      w.surveyed = Math.min(100, w.surveyed + 5 * dt);
-      if (w.surveyed >= 100 && !w.discovered) {
-        w.discovered = true;
-        w.stars = 3 + (w.helium >= 6 ? 2 : w.ore >= 9 ? 1 : 0);
-        state.data += 3;
-        state.stats.discoveries += 1;
-        fx.discovery(state, w);
-      }
-    }
-  }
+function fieldMend(state, fx) {
+  if (sailIntegrity(state.ship) >= 99.9) { state.flash = 'The sail is whole.'; return; }
+  if (state.fiber < FIELD_MEND_FIBER) { state.flash = 'Field mend needs ' + FIELD_MEND_FIBER + ' fiber.'; return; }
+  state.fiber -= FIELD_MEND_FIBER;
+  const gain = FIELD_MEND_GAIN / 6;
+  state.ship.panels = state.ship.panels.map((p) => Math.min(100, p + gain));
+  fx.log('Field-mended the sail with ' + FIELD_MEND_FIBER + ' fiber (+' + FIELD_MEND_GAIN + '%).');
+  fx.sfx('buy');
 }
 
 function update(state, dt, input) {
+  const fx = makeFx(state);
+  if (state.banner) { state.banner.t += dt; if (state.banner.t > 3.4) state.banner = null; }
+  if (state.flash !== state._lastFlash) { state._lastFlash = state.flash; state.flashT = 2.5; }
+  if (state.flashT > 0) state.flashT -= dt;
+  if (state.mode !== 'play' || state.paused) return;
   state.time += dt;
-  if (state.banner) { state.banner.t -= dt; if (state.banner.t <= 0) state.banner = null; }
-  if (state.flashT > 0) { state.flashT -= dt; if (state.flashT <= 0) state.flash = ''; }
-  if (state.mode !== 'play' || state.paused || state.frozen) return;
+  state.world.time = state.time;
   state.solTimeLeft -= dt;
-  if (state.solTimeLeft <= 0) nextSol(state);
-  if (state.mode !== 'play') return;
-  updateShip(state, dt, input);
+  if (state.solTimeLeft <= 0) {
+    if (state.sol >= TOTAL_SOLS) {
+      endRun(state, fx, discoveryCount(state.world) >= 28 ? 'atlas' : 'survivor');
+      return;
+    }
+    state.sol += 1;
+    state.solTimeLeft = SOL_SECONDS;
+    const up = shipUpgrades(state);
+    const tax = 2 * state.sol * (up.plating ? 0.5 : 1);
+    state.ship.panels = state.ship.panels.map((p) => Math.max(0, p - tax));
+    addLog(state, 'Sol ' + state.sol + ': the star flares — the tide frays every panel by ' + tax.toFixed(0) + '%.');
+    fx.banner('SOL ' + state.sol + ' — THE FLARE TIDE RISES', 'Light cells +2cr, fray +12% — sell before the tide turns.');
+    fx.sfx('tide');
+  }
+  updateShip(state, input, dt);
+  updateScan(state, dt, fx);
+  updatePickups(state, fx);
+  updateRaider(state, dt, fx);
   const home = state.world.stations[0];
   if (Math.hypot(state.ship.x - home.x, state.ship.y - home.y) > 200) {
-    setMission(state, 'launch', 1);
-    grantAchievement(state, 'firstlight');
+    if (!state.missions.find((m) => m.id === 'launch').done) {
+      setMission(state, 'launch', 1);
+      grantMedal(state, 'firstlight', fx);
+    }
   }
-  updateScan(state, dt, fx);
-  updatePickups(state);
-  updateSurveyProximity(state, dt);
-  updateRaider(state, dt);
-  tickMissions(state);
-  if (state.missions.every((m) => m.done)) endRun(state, 'atlas');
-  // Stranded: no fuel, no data to burn, drifting far from any station.
-  if (state.fuel <= 0 && state.data < 10) {
-    const near = nearestStation(state);
-    if (near.dist > 200) {
-      state.strandedT += dt;
-      if (state.strandedT > 20) endRun(state, 'stranded');
-    } else state.strandedT = 0;
-  } else state.strandedT = 0;
+  if (state.stats.scans > 0) grantMedal(state, 'firstscan', fx);
+  tickMissions(state, fx);
+  if (state.missions.find((m) => m.id === 'atlas').done) { endRun(state, fx, 'atlas'); return; }
+  if (sailIntegrity(state.ship) <= 0) { endRun(state, fx, 'torn'); return; }
+  const sp = Math.hypot(state.ship.vx, state.ship.vy);
+  if (state.light <= 0 && sp < 4 && state.fiber < FIELD_MEND_FIBER && nearestStation(state).dist > 130) {
+    endRun(state, fx, 'adrift');
+  }
+  state.camX = Math.max(0, Math.min(3600 - 980, state.ship.x - 490));
+  state.camY = Math.max(0, Math.min(2400 - 754, state.ship.y - 377));
 }
 
-function salvage(state) {
+function onKey(state, code, input) {
+  const fx = makeFx(state);
+  ensureAudio();
+  if (state.mode === 'title') {
+    if (code === 'Enter') { state.mode = 'play'; fx.sfx('start'); }
+    return;
+  }
+  if (code === KEYS.mute) { toggleMute(); return; }
+  if (state.mode === 'end') {
+    if (code === KEYS.restart) location.reload();
+    return;
+  }
+  if (code === KEYS.restart && state.mode === 'play') { location.reload(); return; }
+  if (state.mode === 'map') {
+    if (code === KEYS.map || code === KEYS.close) state.mode = 'play';
+    return;
+  }
+  if (state.mode === 'atlas') {
+    if (code === KEYS.atlas || code === KEYS.close) state.mode = 'play';
+    return;
+  }
+  if (state.mode === 'landing') {
+    if (code === KEYS.dock || code === KEYS.close) {
+      state.mode = 'play';
+      state.ship.vy -= 60;
+      addLog(state, 'Lifted off from ' + state.landing.name + '.');
+      state.landing = null;
+    }
+    return;
+  }
+  if (state.mode === 'shop') {
+    if (code === KEYS.dock || code === KEYS.close) { state.mode = 'play'; state.shopStation = null; return; }
+    trade(state, code, fx);
+    return;
+  }
   if (state.mode !== 'play') return;
-  if (state.data < 10) { state.flash = 'Need 10 data to burn for emergency fuel.'; state.flashT = 2.5; return; }
-  state.data -= 10;
-  state.fuel = Math.min(state.fuelMax, state.fuel + 15);
-  addLog(state, 'Burned 10 survey data for 15 emergency fuel.');
-  sfx.sale();
+  if (code === KEYS.pause) { state.paused = !state.paused; return; }
+  if (state.paused) return;
+  if (code === KEYS.map) { state.mode = 'map'; return; }
+  if (code === KEYS.atlas) { state.mode = 'atlas'; return; }
+  if (code === KEYS.scan) { if (startScan(state)) fx.sfx('scan'); return; }
+  if (code === KEYS.mend) { fieldMend(state, fx); return; }
+  if (code === KEYS.dock) {
+    const near = nearestStation(state);
+    if (near.dist < 130) { state.mode = 'shop'; state.shopStation = near.station; fx.sfx('dock'); return; }
+    const np = nearestPlanet(state);
+    const speed = Math.hypot(state.ship.vx, state.ship.vy);
+    if (np.world && np.dist < np.world.r + 30) {
+      if (speed > LAND_MAX_SPEED) { state.flash = 'Too fast to land — slow below ' + LAND_MAX_SPEED + '.'; return; }
+      landOn(state, np.world, fx);
+      return;
+    }
+    state.flash = 'Nothing to dock with or land on here.';
+  }
 }
 
-function openShop(state, station) {
-  state.shopStation = station;
-  state.mode = 'shop';
-  sfx.dock();
-}
-
-function closeShop(state) {
-  state.mode = 'play';
-  state.shopStation = null;
-}
-
-export function boot() {
-  const canvas = document.getElementById('game');
+export function boot(canvas) {
   const ctx = canvas.getContext('2d');
   const state = createState();
-  const input = createInput();
+  const input = createInput(canvas);
   const params = new URLSearchParams(location.search);
   const shot = params.get('shot');
+  input.onKey = (code) => onKey(state, code, input);
+  canvas.addEventListener('mousedown', (ev) => {
+    ensureAudio();
+    const pt = canvasPoint(canvas, ev);
+    if (state.mode === 'shop') { handleClick(state, pt, makeFx(state)); return; }
+    if (state.mode === 'play' && !state.paused) {
+      for (const w of state.world.worlds) {
+        const c = planetPos(w, state.time);
+        const sx = c.x - state.camX, sy = c.y - state.camY + 46;
+        if (Math.hypot(pt.x - sx, pt.y - sy) < Math.max(24, w.r)) {
+          state.navTarget = { x: c.x, y: c.y };
+          addLog(state, 'Autopilot set for ' + w.name + ' (' + w.au.toFixed(2) + ' AU).');
+          return;
+        }
+      }
+      for (const s of state.world.stations) {
+        const sx = s.x - state.camX, sy = s.y - state.camY + 46;
+        if (Math.hypot(pt.x - sx, pt.y - sy) < 26) {
+          state.navTarget = { x: s.x, y: s.y };
+          return;
+        }
+      }
+    }
+  });
   if (shot) {
     applyShot(state, shot);
     state.frozen = true;
     render(state, ctx);
-    document.title = 'EMBERLIGHT SURVEY — ' + shot;
-    window.EMBERLIGHT = { state, input };
+    document.title = 'SAILMENDER — ' + shot;
+    window.SAILMENDER = { state, input };
     return { state, input };
   }
-
-  const keymap = { KeyW: 'up', ArrowUp: 'up', KeyS: 'down', ArrowDown: 'down', KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right' };
-  window.addEventListener('keydown', (e) => {
-    if (e.repeat) return;
-    const dir = keymap[e.code];
-    if (dir) { input[dir] = true; e.preventDefault(); }
-    if (e.code === 'Enter' && state.mode === 'title') { ensureAudio(); startRun(state); }
-    if (e.code === KEYS.restart && (state.mode === 'end' || state.mode === 'play')) { ensureAudio(); startRun(state); }
-    if (e.code === KEYS.scan && state.mode === 'play') { ensureAudio(); if (startScan(state)) sfx.scan(); }
-    if (e.code === KEYS.dock) {
-      if (state.mode === 'shop') closeShop(state);
-      else if (state.mode === 'play') {
-        const near = nearestStation(state);
-        if (near.dist < 130) openShop(state, near.station);
-        else { state.flash = 'Too far from a station to dock.'; state.flashT = 2; }
-      }
-    }
-    if (e.code === KEYS.salvage) salvage(state);
-    if (e.code === KEYS.mute) { const m = toggleMute(); state.flash = m ? 'Sound muted.' : 'Sound on.'; state.flashT = 1.5; }
-    if (e.code === KEYS.pause && state.mode === 'play') state.paused = !state.paused;
-    if (e.code === KEYS.close && state.mode === 'shop') closeShop(state);
-    if (state.mode === 'shop') {
-      const tradeKeys = { Digit1: 'fuel', Digit2: 'ore', Digit3: 'helium', Digit4: 'data' };
-      if (tradeKeys[e.code]) { const msg = trade(state, tradeKeys[e.code]); state.flash = msg; state.flashT = 2; sfx.sale(); }
-      const upKeys = ['Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0', 'KeyQ', 'KeyW', 'KeyE'];
-      const idx = upKeys.indexOf(e.code);
-      if (idx >= 0 && state.upgrades[idx]) {
-        const res = buyUpgrade(state, state.upgrades[idx].id);
-        state.flash = res === 'ok' ? state.upgrades[idx].name + ' installed.' : res === 'already owned' ? 'Already owned.' : 'Not enough credits.';
-        state.flashT = 2;
-        if (res === 'ok') sfx.mission();
-      }
-    }
-  });
-  window.addEventListener('keyup', (e) => {
-    const dir = keymap[e.code];
-    if (dir) input[dir] = false;
-  });
-  canvas.addEventListener('click', (e) => {
-    ensureAudio();
-    const p = canvasPoint(canvas, e.clientX, e.clientY);
-    handleClick(state, p.x, p.y, {
-      launch: () => startRun(state),
-      restart: () => startRun(state),
-      openShop: (st) => openShop(state, st),
-      buy: (id) => {
-        const res = buyUpgrade(state, id);
-        state.flash = res === 'ok' ? 'Upgrade installed.' : res === 'already owned' ? 'Already owned.' : 'Not enough credits.';
-        state.flashT = 2;
-        if (res === 'ok') sfx.mission();
-      },
-    });
-  });
-
-  window.EMBERLIGHT = { state, input };
+  window.SAILMENDER = { state, input };
   let last = performance.now();
   function frame(now) {
     const dt = Math.min(0.05, (now - last) / 1000);
@@ -315,4 +336,5 @@ export function boot() {
   return { state, input };
 }
 
-document.addEventListener('DOMContentLoaded', boot);
+const canvasEl = document.getElementById('game');
+if (canvasEl) boot(canvasEl);

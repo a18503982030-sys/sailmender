@@ -1,506 +1,824 @@
-// EMBERLIGHT SURVEY — render.js: everything the player sees.
-// One canvas, one camera, one source of truth: the HUD, the side bar, the
-// log and the ledger all read the same state object, so a screenshot can
-// never show a number the game does not actually hold.
-import { VIEW_W, VIEW_H, GAME_NAME, GAME_TAGLINE, RIVAL_NAME, FUEL_TIDE_NOTE } from './config.js';
-import { fuelPrice, orePrice, heliumPrice, DATA_PRICE } from './config.js';
-import { surveyedCount, totalStars } from './world.js';
+// SAILMENDER — render.js: everything the player sees.
+// One canvas, one source of truth: the HUD, the side bar, the log and
+// the ledger all read the same state object, so a screenshot can never
+// show a number the game does not actually hold. The look is hand-drawn:
+// wobbly planet outlines, a crosshatched woven sail whose six panels
+// tint with damage, stitched dashed routes, and a sail cross-section
+// panel that shows the ship's side profile and panel integrity.
+import {
+  VIEW_W, VIEW_H, GAME_NAME, GAME_RULE, RIVAL_NAME, RIVAL_TIP, SECTORS,
+  STAR_X, STAR_Y, PX_PER_AU, HEAT_FRAY_K,
+} from './config.js';
+import { planetPos, pickupPos, isWorldOpen, discoveryCount, sectorOf } from './world.js';
+import { sailIntegrity, nearestStation } from './ship.js';
 import { ledgerLines } from './log.js';
-import { scanRange } from './scan.js';
+import { lightPrice, orePrice, sungasPrice, DATA_PRICE, MEND_PER_FIBER } from './config.js';
+import { UPGRADE_KEYS } from './ui.js';
 
 const TOP_H = 46;
 const SIDE_W = 300;
-const BOT_H = 30;
+const HOT_H = 22;
 
-const KIND_COLOR = { rock: '#b0703c', ice: '#9fd8ff', gas: '#c07dff', ember: '#ff7a2a' };
-
+function fmtTime(s) {
+  const t = Math.max(0, Math.ceil(s));
+  return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0');
+}
 function panel(ctx, x, y, w, h) {
   ctx.fillStyle = 'rgba(6,12,26,0.82)';
   ctx.fillRect(x, y, w, h);
-  ctx.strokeStyle = 'rgba(120,180,255,0.25)';
-  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(90,130,190,0.5)';
   ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
 }
-
 function bar(ctx, x, y, w, h, frac, color) {
-  ctx.fillStyle = 'rgba(255,255,255,0.12)';
+  ctx.fillStyle = 'rgba(255,255,255,0.15)';
   ctx.fillRect(x, y, w, h);
   ctx.fillStyle = color;
-  ctx.fillRect(x, y, Math.max(0, Math.min(1, frac)) * w, h);
+  ctx.fillRect(x, y, w * Math.max(0, Math.min(1, frac)), h);
+}
+// hand-drawn wobble: a circle whose radius breathes with seeded harmonics
+function wobblyCircle(ctx, x, y, r, seed) {
+  ctx.beginPath();
+  for (let i = 0; i <= 40; i++) {
+    const a = (i / 40) * Math.PI * 2;
+    const rr = r * (1 + 0.045 * Math.sin(3 * a + seed) + 0.03 * Math.sin(7 * a + seed * 2.7));
+    const px = x + Math.cos(a) * rr, py = y + Math.sin(a) * rr;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
 }
 
-export function render(state, ctx) {
-  ctx.clearRect(0, 0, VIEW_W, VIEW_H);
-  ctx.fillStyle = '#050914';
-  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
-  if (state.mode === 'title') { drawTitle(state, ctx); return; }
-  drawSpace(state, ctx);
-  drawTopBar(state, ctx);
-  drawSideBar(state, ctx);
-  drawLogPanel(state, ctx);
-  drawLedgerPanel(state, ctx);
-  drawHotkeys(state, ctx);
-  drawBanner(state, ctx);
-  if (state.mode === 'shop') drawShop(state, ctx);
-  if (state.mode === 'end') drawEnd(state, ctx);
-  if (state.paused) {
-    ctx.fillStyle = 'rgba(0,0,0,0.55)';
-    ctx.fillRect(0, 0, VIEW_W, VIEW_H);
-    ctx.fillStyle = '#fff';
-    ctx.font = 'bold 34px monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText('PAUSED — press P to resume', VIEW_W / 2, VIEW_H / 2);
-    ctx.textAlign = 'left';
-  }
-}
-
-function camera(state) {
-  const s = state.ship;
-  return {
-    x: Math.max(0, Math.min(3600 - (VIEW_W - SIDE_W), s.x - (VIEW_W - SIDE_W) / 2)),
-    y: Math.max(0, Math.min(2400 - VIEW_H, s.y - VIEW_H / 2)),
-  };
-}
-
-function drawSpace(state, ctx) {
-  const cam = camera(state);
-  state.cam = cam;
-  ctx.save();
-  // Starfield with a slow twinkle.
-  for (const st of state.world.stars) {
-    const sx = st.x - cam.x, sy = st.y - cam.y;
-    if (sx < -4 || sx > VIEW_W - SIDE_W + 4 || sy < -4 || sy > VIEW_H + 4) continue;
-    const tw = 0.45 + 0.55 * Math.abs(Math.sin(state.time * 0.7 + st.tw));
-    ctx.globalAlpha = tw;
-    ctx.fillStyle = '#cfe6ff';
-    ctx.fillRect(sx, sy, st.r, st.r);
-  }
-  ctx.globalAlpha = 1;
-  // Ore and helium pickups.
-  for (const f of state.world.oreFields) {
-    if (f.taken) continue;
-    const sx = f.x - cam.x, sy = f.y - cam.y;
-    if (sx < 0 || sx > VIEW_W - SIDE_W || sy < 0 || sy > VIEW_H) continue;
-    const p = 0.6 + 0.4 * Math.sin(state.time * 2 + f.pulse);
-    ctx.fillStyle = f.kind === 'ore' ? '#ffb347' : '#7df9ff';
-    ctx.globalAlpha = p;
-    ctx.beginPath(); ctx.arc(sx, sy, f.kind === 'ore' ? 4 : 5, 0, 6.29); ctx.fill();
-    ctx.globalAlpha = 1;
-  }
-  // Anomaly sites pulse.
-  for (const a of state.world.anomalies) {
-    const sx = a.x - cam.x, sy = a.y - cam.y;
-    if (a.found) continue;
-    ctx.strokeStyle = '#ff5df2';
-    ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(sx, sy, 12 + 4 * Math.sin(state.time * 3), 0, 6.29); ctx.stroke();
-    ctx.fillStyle = '#ff5df2';
-    ctx.font = '11px monospace'; ctx.textAlign = 'center';
-    ctx.fillText('? ANOMALY', sx, sy - 20);
-    ctx.textAlign = 'left';
-  }
-  // Worlds.
-  for (const w of state.world.worlds) {
-    const sx = w.x - cam.x, sy = w.y - cam.y;
-    if (sx < -80 || sx > VIEW_W - SIDE_W + 80 || sy < -80 || sy > VIEW_H + 80) continue;
-    const col = KIND_COLOR[w.kind] || '#888';
-    const g = ctx.createRadialGradient(sx - w.radius * 0.3, sy - w.radius * 0.3, 2, sx, sy, w.radius);
-    g.addColorStop(0, '#ffffff');
-    g.addColorStop(0.25, col);
-    g.addColorStop(1, '#0a0f22');
-    ctx.fillStyle = g;
-    ctx.beginPath(); ctx.arc(sx, sy, w.radius, 0, 6.29); ctx.fill();
-    if (w.kind === 'gas') {
-      ctx.strokeStyle = 'rgba(255,255,255,0.5)';
-      ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.ellipse(sx, sy, w.radius + 12, 7, -0.4, 0, 6.29); ctx.stroke();
-    }
-    if (w.locked && !state.upgrades.some((u) => (u.id === 'scanner2' || u.id === 'scanner3') && u.owned) && surveyedCount(state.world) < 5) {
-      ctx.fillStyle = 'rgba(0,0,0,0.55)';
-      ctx.beginPath(); ctx.arc(sx, sy, w.radius, 0, 6.29); ctx.fill();
-      ctx.fillStyle = '#ffb347';
-      ctx.font = 'bold 11px monospace'; ctx.textAlign = 'center';
-      ctx.fillText('LOCKED', sx, sy + 4);
-      ctx.textAlign = 'left';
-    }
-    ctx.fillStyle = '#fff';
-    ctx.font = 'bold 12px monospace'; ctx.textAlign = 'center';
-    ctx.fillText(w.name.toUpperCase(), sx, sy - w.radius - 8);
-    if (w.surveyed >= 100) {
-      ctx.fillStyle = '#ffd34d';
-      ctx.font = '12px monospace';
-      ctx.fillText('★'.repeat(w.stars) + '☆'.repeat(5 - w.stars), sx, sy + w.radius + 16);
-    } else if (w.surveyed > 0) {
-      ctx.fillStyle = '#9fd8ff';
-      ctx.font = '11px monospace';
-      ctx.fillText('SURVEY ' + Math.round(w.surveyed) + '%', sx, sy + w.radius + 16);
-    }
-    ctx.textAlign = 'left';
-  }
-  // Stations.
-  for (const st of state.world.stations) {
-    const sx = st.x - cam.x, sy = st.y - cam.y;
-    ctx.strokeStyle = '#57d9ff';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(sx - 34, sy - 14, 68, 28);
-    ctx.fillStyle = '#57d9ff';
-    ctx.font = 'bold 11px monospace'; ctx.textAlign = 'center';
-    ctx.fillText(st.name.toUpperCase(), sx, sy - 22);
-    ctx.font = '10px monospace';
-    ctx.fillText(st.home ? 'HOME • DOCK [F]' : 'REFINERY • DOCK [F]', sx, sy + 30);
-    ctx.textAlign = 'left';
-  }
-  // Nav target line.
-  if (state.navTarget) {
-    const tx = state.navTarget.x - cam.x, ty = state.navTarget.y - cam.y;
-    ctx.strokeStyle = 'rgba(255,211,77,0.8)';
-    ctx.setLineDash([6, 6]);
-    ctx.beginPath(); ctx.moveTo(state.ship.x - cam.x, state.ship.y - cam.y); ctx.lineTo(tx, ty); ctx.stroke();
-    ctx.setLineDash([]);
-  }
-  // Scan ring with range feedback.
-  if (state.scan.active) {
-    const sx = state.scan.x - cam.x, sy = state.scan.y - cam.y;
-    ctx.strokeStyle = 'rgba(87,217,255,0.9)';
-    ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(sx, sy, state.scan.r, 0, 6.29); ctx.stroke();
-    ctx.strokeStyle = 'rgba(87,217,255,0.25)';
-    ctx.beginPath(); ctx.arc(sx, sy, state.scan.maxR, 0, 6.29); ctx.stroke();
-    ctx.fillStyle = '#57d9ff';
-    ctx.font = '11px monospace';
-    ctx.fillText('SCAN ' + Math.round(state.scan.r) + ' / ' + state.scan.maxR, sx + 12, sy - state.scan.r - 6);
-  } else {
-    ctx.strokeStyle = 'rgba(87,217,255,0.18)';
-    ctx.beginPath(); ctx.arc(state.ship.x - cam.x, state.ship.y - cam.y, scanRange(state), 0, 6.29); ctx.stroke();
-  }
-  drawRaider(state, ctx, cam);
-  drawShip(state, ctx, cam);
-  ctx.restore();
-}
-
-function drawShip(state, ctx, cam) {
-  const s = state.ship;
-  const sx = s.x - cam.x, sy = s.y - cam.y;
-  for (const p of s.trail) {
-    ctx.fillStyle = 'rgba(255,154,60,' + (p.t * 1.2).toFixed(2) + ')';
-    ctx.beginPath(); ctx.arc(p.x - cam.x, p.y - cam.y, 3 + p.t * 4, 0, 6.29); ctx.fill();
-  }
-  ctx.save();
-  ctx.translate(sx, sy);
-  ctx.rotate(s.angle + Math.PI / 2);
-  if (s.thrusting) {
-    ctx.fillStyle = '#ff9a3c';
-    ctx.beginPath(); ctx.moveTo(-6, 10); ctx.lineTo(0, 24 + Math.random() * 8); ctx.lineTo(6, 10); ctx.closePath(); ctx.fill();
-  }
-  ctx.fillStyle = '#e8f2ff';
-  ctx.beginPath(); ctx.moveTo(0, -14); ctx.lineTo(10, 10); ctx.lineTo(0, 5); ctx.lineTo(-10, 10); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = '#ff9a3c';
-  ctx.beginPath(); ctx.arc(0, -2, 3, 0, 6.29); ctx.fill();
-  ctx.restore();
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 11px monospace'; ctx.textAlign = 'center';
-  ctx.fillText('YOU', sx, sy - 22);
-  ctx.textAlign = 'left';
-}
-
-function drawRaider(state, ctx, cam) {
-  const r = state.raider;
-  if (!r.active) return;
-  const sx = r.x - cam.x, sy = r.y - cam.y;
-  if (sx < -60 || sx > VIEW_W - SIDE_W + 60 || sy < -60 || sy > VIEW_H + 60) return;
-  ctx.save();
-  ctx.translate(sx, sy);
-  ctx.rotate(r.angle);
-  ctx.fillStyle = '#ff3b5c';
-  ctx.beginPath(); ctx.moveTo(0, -13); ctx.lineTo(9, 8); ctx.lineTo(3, 4); ctx.lineTo(-3, 4); ctx.lineTo(-9, 8); ctx.closePath(); ctx.fill();
-  ctx.restore();
-  ctx.fillStyle = '#ff3b5c';
-  ctx.font = 'bold 11px monospace'; ctx.textAlign = 'center';
-  ctx.fillText(RIVAL_NAME + ' RAIDER', sx, sy - 20);
-  ctx.textAlign = 'left';
-}
-
-function drawTopBar(state, ctx) {
-  ctx.fillStyle = '#0a1226';
+function drawTopBar(ctx, state) {
+  ctx.fillStyle = '#0a1224';
   ctx.fillRect(0, 0, VIEW_W, TOP_H);
-  ctx.fillStyle = '#ff9a3c';
+  ctx.fillStyle = '#ffb347';
   ctx.font = 'bold 15px monospace';
-  ctx.fillText(GAME_NAME, 12, 29);
-  const up = state.upgrades.filter((u) => u.owned).length;
-  let x = 225;
+  ctx.fillText(GAME_NAME, 12, 28);
+  ctx.font = '10px monospace';
+  ctx.fillStyle = '#5a6b8a';
+  ctx.fillText('the THREADBARE', 12, 40);
+  const sail = sailIntegrity(state.ship);
+  let x = 178;
   const cell = (label, value, color, w) => {
     ctx.fillStyle = '#8fa8c8';
     ctx.font = '10px monospace';
     ctx.fillText(label, x, 15);
     ctx.fillStyle = color || '#fff';
-    ctx.font = 'bold 15px monospace';
+    ctx.font = 'bold 14px monospace';
     ctx.fillText(value, x, 33);
     x += w;
   };
-  cell('FUEL', Math.floor(state.fuel) + '/' + state.fuelMax, state.fuel < 25 ? '#ff5d5d' : '#ffd34d', 100);
-  bar(ctx, x - 100, 38, 80, 4, state.fuel / state.fuelMax, state.fuel < 25 ? '#ff5d5d' : '#ffd34d');
-  cell('CREDITS', state.credits + 'cr', '#7dff9a', 100);
-  cell('ORE', String(state.ore), '#ffb347', 60);
-  cell('HELIUM-3', String(state.helium), '#7df9ff', 80);
-  cell('DATA', String(state.data), '#c07dff', 60);
-  cell('SOL', state.sol + '/6', '#fff', 60);
-  cell('TIME', fmtTime(state.solTimeLeft), '#fff', 70);
+  cell('SAIL', sail.toFixed(1) + '%', sail < 30 ? '#ff5d5d' : sail < 60 ? '#ffb347' : '#7dff9a', 92);
+  bar(ctx, x - 92, 38, 76, 4, sail / 100, sail < 30 ? '#ff5d5d' : '#7dff9a');
+  const lightMax = state.upgrades.some((u) => u.id === 'tank' && u.owned) ? 140 : 100;
+  cell('LIGHT', Math.floor(state.light) + '/' + lightMax, state.light < 20 ? '#ff5d5d' : '#ffd34d', 88);
+  cell('CREDITS', state.credits + 'cr', '#7dff9a', 92);
+  cell('ORE', String(state.ore), '#ffb347', 48);
+  cell('SUNGAS', String(state.sungas), '#7df9ff', 62);
+  cell('FIBER', String(state.fiber), '#e8b4f0', 52);
+  cell('CHARTS', String(state.data), '#c07dff', 58);
+  cell('SOL', state.sol + '/6', '#fff', 52);
+  cell('TIME', fmtTime(state.solTimeLeft), '#fff', 62);
   const done = state.missions.filter((m) => m.done).length;
-  cell('MISSIONS', done + '/16', '#7dff9a', 90);
-  cell('SURVEY ★', totalStars(state.world) + '/70', '#ffd34d', 85);
-  ctx.fillStyle = '#8fa8c8';
-  ctx.font = '10px monospace';
-  ctx.fillText('UPGRADES', x, 15);
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 13px monospace';
-  const rankStars = '★'.repeat(Math.min(5, Math.floor(done / 4))) + '☆'.repeat(5 - Math.min(5, Math.floor(done / 4)));
-  ctx.fillText(up + '/9 ' + rankStars, x, 33);
-  if (state.flash) {
-    ctx.fillStyle = '#ff5d5d';
-    ctx.font = 'bold 12px monospace';
-    ctx.fillText(state.flash, 12, TOP_H + 16);
-  }
+  cell('MISSIONS', done + '/16', '#7dff9a', 82);
+  cell('ATLAS', discoveryCount(state.world) + '/28', '#ffd34d', 72);
+  const medals = state.medals.filter((a) => a.earned).length;
+  cell('MEDALS', medals + '/12', '#ffd34d', 70);
 }
 
-function drawSideBar(state, ctx) {
-  const x = VIEW_W - SIDE_W, y = TOP_H;
-  panel(ctx, x, y, SIDE_W, VIEW_H - TOP_H - BOT_H);
+// the sail cross-section: side profile of the ship and its six panels
+function drawSailSection(ctx, state, x, y, w) {
+  ctx.fillStyle = '#8fa8c8';
+  ctx.font = 'bold 11px monospace';
+  ctx.fillText('SAIL SECTION — SIDE VIEW', x, y);
+  const ship = state.ship;
+  // mast and hull profile
+  ctx.strokeStyle = '#c8d6ee';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x + 26, y + 12);
+  ctx.lineTo(x + 26, y + 74);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x + 6, y + 74);
+  ctx.lineTo(x + 52, y + 74);
+  ctx.lineTo(x + 44, y + 84);
+  ctx.lineTo(x + 14, y + 84);
+  ctx.closePath();
+  ctx.stroke();
+  // six woven panels as a sail grid beside the profile
+  const gx = x + 66, gy = y + 10, pw = (w - 76) / 6, ph = 62;
+  for (let i = 0; i < 6; i++) {
+    const v = ship.panels[i];
+    const hue = v > 60 ? '125,255,154' : v > 30 ? '255,179,71' : '255,93,93';
+    ctx.fillStyle = 'rgba(' + hue + ',0.20)';
+    ctx.fillRect(gx + i * pw, gy, pw - 2, ph);
+    ctx.strokeStyle = 'rgba(' + hue + ',0.85)';
+    ctx.strokeRect(gx + i * pw + 0.5, gy + 0.5, pw - 3, ph - 1);
+    ctx.strokeStyle = 'rgba(230,238,255,0.28)';
+    ctx.beginPath();
+    for (let k = 1; k < 4; k++) {
+      ctx.moveTo(gx + i * pw + 2, gy + (ph / 4) * k);
+      ctx.lineTo(gx + (i + 1) * pw - 4, gy + (ph / 4) * k);
+      ctx.moveTo(gx + i * pw + (pw / 4) * k, gy + 2);
+      ctx.lineTo(gx + i * pw + (pw / 4) * k, gy + ph - 2);
+    }
+    ctx.stroke();
+    // the torn part of the panel is left un woven
+    const torn = ph * (1 - v / 100);
+    ctx.fillStyle = 'rgba(5,9,20,0.88)';
+    ctx.fillRect(gx + i * pw + 1, gy + ph - torn, pw - 4, torn);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 10px monospace';
+    ctx.fillText(Math.round(v) + '', gx + i * pw + 4, gy + ph + 13);
+  }
+  ctx.fillStyle = ship.tempK > HEAT_FRAY_K ? '#ff5d5d' : '#8fa8c8';
+  ctx.font = '11px monospace';
+  ctx.fillText('SAIL TEMP ' + Math.round(ship.tempK) + ' K' + (ship.tempK > HEAT_FRAY_K ? ' — OVERHEAT: FRAY ×2' : ''), x, y + 108);
+  ctx.fillStyle = '#8fa8c8';
+  const sd = Math.hypot(ship.x - STAR_X, ship.y - STAR_Y);
+  ctx.fillText('LOOMSTAR ' + (sd / PX_PER_AU).toFixed(2) + ' AU • ' + SECTORS[sectorOf(sd)].name, x, y + 124);
+}
+
+function drawSideBar(ctx, state) {
+  const x = VIEW_W - SIDE_W;
+  panel(ctx, x, TOP_H, SIDE_W, VIEW_H - TOP_H - HOT_H);
+  let y = TOP_H + 22;
   ctx.fillStyle = '#ffd34d';
-  ctx.font = 'bold 13px monospace';
-  ctx.fillText('MISSIONS  (' + state.missions.filter((m) => m.done).length + '/16)', x + 12, y + 22);
-  let my = y + 42;
+  ctx.font = 'bold 12px monospace';
+  const done = state.missions.filter((m) => m.done).length;
+  ctx.fillText('MISSIONS  (' + done + '/16)', x + 12, y);
+  y += 8;
   ctx.font = '11px monospace';
   for (const m of state.missions) {
-    ctx.fillStyle = m.done ? '#7dff9a' : '#dfe9ff';
-    ctx.fillText((m.done ? '✓ ' : '○ ') + m.name, x + 12, my);
-    ctx.fillStyle = m.done ? '#7dff9a' : '#8fa8c8';
-    ctx.textAlign = 'right';
-    ctx.fillText(Math.min(m.target, m.progress) + '/' + m.target, x + SIDE_W - 12, my);
-    ctx.textAlign = 'left';
-    my += 20;
+    y += 16;
+    ctx.fillStyle = m.done ? '#7dff9a' : '#aebdd6';
+    const label = (m.done ? '✓ ' : '○ ') + m.name;
+    ctx.fillText(label.slice(0, 36), x + 12, y);
+    ctx.fillStyle = '#8fa8c8';
+    const prog = m.id === 'rich' ? Math.min(state.credits, 1500) + '/1500' : m.progress + '/' + m.target;
+    ctx.fillText(prog, x + SIDE_W - 12 - ctx.measureText(prog).width, y);
   }
-  my += 6;
+  y += 22;
   ctx.fillStyle = '#ffd34d';
-  ctx.font = 'bold 13px monospace';
-  ctx.fillText('SURVEY STARS  (' + totalStars(state.world) + '/70)', x + 12, my);
-  my += 20;
+  ctx.font = 'bold 12px monospace';
+  ctx.fillText('STAR ATLAS  (' + discoveryCount(state.world) + '/28)', x + 12, y);
+  y += 6;
   ctx.font = '10px monospace';
   const worlds = state.world.worlds;
-  for (let row = 0; row < 7; row++) {
-    for (let col = 0; col < 2; col++) {
-      const w = worlds[row * 2 + col];
-      if (!w) continue;
-      const cx = x + 12 + col * 148;
-      ctx.fillStyle = w.surveyed >= 100 ? '#ffd34d' : w.surveyed > 0 ? '#9fd8ff' : '#5a6b8a';
-      ctx.fillText(w.name + ' ' + (w.surveyed >= 100 ? '★'.repeat(w.stars) : Math.round(w.surveyed) + '%'), cx, my);
+  for (let i = 0; i < worlds.length; i += 2) {
+    y += 14;
+    for (let k = 0; k < 2 && i + k < worlds.length; k++) {
+      const w = worlds[i + k];
+      const cx = x + 12 + k * 144;
+      const dots = (w.discoveries[0].found ? '●' : '○') + (w.discoveries[1].found ? '●' : '○');
+      ctx.fillStyle = w.surveyed >= 100 ? '#ffd34d' : '#7a8aa5';
+      ctx.fillText(w.name.slice(0, 13), cx, y);
+      ctx.fillStyle = '#c07dff';
+      ctx.fillText(dots, cx + 96, y);
     }
-    my += 17;
   }
-  my += 8;
-  ctx.fillStyle = '#ff3b5c';
+  y += 22;
+  ctx.fillStyle = '#ff5d7a';
   ctx.font = 'bold 11px monospace';
-  ctx.fillText('RIVAL: ' + RIVAL_NAME + ' — raiders patrol', x + 12, my);
-  my += 16;
-  ctx.fillStyle = '#8fa8c8';
+  ctx.fillText('RIVAL: ' + RIVAL_NAME, x + 12, y);
+  ctx.fillStyle = '#aebdd6';
   ctx.font = '10px monospace';
-  ctx.fillText('the Far Belt. Shield or speed', x + 12, my);
-  my += 14;
-  ctx.fillText('beats them. They strip cargo.', x + 12, my);
-  my += 18;
-  const got = state.achievements.filter((a) => a.got).length;
-  ctx.fillStyle = '#c07dff';
-  ctx.font = 'bold 11px monospace';
-  ctx.fillText('ACHIEVEMENTS  ' + got + '/12', x + 12, my);
-  my += 16;
-  ctx.fillStyle = '#dfe9ff';
-  ctx.font = '10px monospace';
-  for (const a of state.achievements.filter((a) => a.got).slice(0, 4)) {
-    ctx.fillText('★ ' + a.name, x + 12, my);
-    my += 14;
+  const words = RIVAL_TIP.split(' ');
+  let line = '', ly = y + 14;
+  for (const word of words) {
+    if ((line + word).length > 42) { ctx.fillText(line, x + 12, ly); ly += 12; line = ''; }
+    line += word + ' ';
   }
+  if (line) { ctx.fillText(line, x + 12, ly); ly += 12; }
+  drawSailSection(ctx, state, x + 12, ly + 12, SIDE_W - 24);
 }
 
-function drawLogPanel(state, ctx) {
-  const x = 12, y = VIEW_H - BOT_H - 158, w = 420, h = 158;
+function drawLog(ctx, state) {
+  const w = 424, h = 118, x = 8, y = VIEW_H - HOT_H - h - 6;
   panel(ctx, x, y, w, h);
-  ctx.fillStyle = '#57d9ff';
-  ctx.font = 'bold 12px monospace';
-  ctx.fillText('DISCOVERY LOG', x + 10, y + 18);
+  ctx.fillStyle = '#7df9ff';
+  ctx.font = 'bold 11px monospace';
+  ctx.fillText('DISCOVERY LOG', x + 10, y + 17);
   ctx.font = '11px monospace';
-  let ly = y + 38;
-  const entries = state.log.slice(0, 6);
-  if (entries.length === 0) {
-    ctx.fillStyle = '#8fa8c8';
-    ctx.fillText('No discoveries yet. Fly out and press E to scan.', x + 10, ly);
-  }
-  for (const e of entries) {
-    ctx.fillStyle = '#dfe9ff';
-    ctx.fillText('S' + e.sol + '  ' + e.text, x + 10, ly);
-    ly += 19;
-  }
+  state.log.slice(0, 6).forEach((e, i) => {
+    ctx.fillStyle = i === 0 ? '#e6eeff' : '#93a5c4';
+    ctx.fillText(('S' + e.sol + '  ' + e.text).slice(0, 60), x + 10, y + 36 + i * 14);
+  });
 }
 
-function drawLedgerPanel(state, ctx) {
-  const x = 444, y = VIEW_H - BOT_H - 158, w = VIEW_W - SIDE_W - 444 - 12, h = 158;
+function drawLedger(ctx, state) {
+  const w = 528, h = 118, x = 440, y = VIEW_H - HOT_H - h - 6;
   panel(ctx, x, y, w, h);
-  const prices = { fuel: fuelPrice(state.sol), ore: orePrice(state.sol), helium: heliumPrice(state.sol), data: DATA_PRICE };
+  const L = ledgerLines(state);
   ctx.fillStyle = '#ffd34d';
-  ctx.font = 'bold 12px monospace';
-  ctx.fillText("TODAY'S LEDGER — SOL " + state.sol + '  •  ' + FUEL_TIDE_NOTE, x + 10, y + 18);
-  ctx.font = 'bold 13px monospace';
-  ctx.fillStyle = '#fff';
-  ctx.fillText('FUEL ' + prices.fuel + 'cr/10u    ORE ' + prices.ore + 'cr    HELIUM-3 ' + prices.helium + 'cr    DATA ' + prices.data + 'cr', x + 10, y + 44);
+  ctx.font = 'bold 11px monospace';
+  ctx.fillText(L.title.slice(0, 72), x + 10, y + 17);
+  ctx.fillStyle = '#e6eeff';
+  ctx.font = 'bold 11px monospace';
+  ctx.fillText(L.prices, x + 10, y + 38);
   ctx.font = '11px monospace';
-  ctx.fillStyle = '#dfe9ff';
-  const lines = ledgerLines(state, prices);
-  ctx.fillText(lines[1], x + 10, y + 66);
-  ctx.fillText(lines[2], x + 10, y + 86);
+  ctx.fillStyle = '#aebdd6';
+  ctx.fillText(L.holding.slice(0, 74), x + 10, y + 56);
+  ctx.fillText(L.next, x + 10, y + 72);
   ctx.fillStyle = '#7dff9a';
-  ctx.fillText('SELL ALL NOW: +' + (state.ore * prices.ore + state.helium * prices.helium + state.data * prices.data) + 'cr   •   REFUEL 10u: -' + prices.fuel + 'cr', x + 10, y + 108);
-  ctx.fillStyle = '#ff3b5c';
-  ctx.fillText('RIVAL ' + RIVAL_NAME + ': last seen Far Belt — cargo at risk if caught drifting.', x + 10, y + 130);
+  ctx.fillText(L.sell.slice(0, 74), x + 10, y + 90);
+  ctx.fillStyle = '#ff8ab0';
+  ctx.fillText('RIVAL ' + RIVAL_NAME + ': last seen unpicking the Tarn Belt — fiber at risk if caught drifting.', x + 10, y + 106);
 }
 
-function drawHotkeys(state, ctx) {
-  ctx.fillStyle = '#0a1226';
-  ctx.fillRect(0, VIEW_H - BOT_H, VIEW_W, BOT_H);
+function drawHotkeys(ctx, state) {
+  ctx.fillStyle = '#0a1224';
+  ctx.fillRect(0, VIEW_H - HOT_H, VIEW_W, HOT_H);
   ctx.fillStyle = '#8fa8c8';
   ctx.font = '11px monospace';
-  ctx.fillText('WASD / ARROWS thrust   •   E scan   •   F dock / shop   •   X burn 10 data for 15 fuel   •   CLICK world = autopilot   •   M mute   •   P pause   •   R restart', 12, VIEW_H - 10);
+  ctx.fillText('WASD / ARROWS thrust  •  E scan  •  F dock / land  •  X field-mend (3 fiber)  •  M star map  •  B atlas  •  CLICK planet = autopilot  •  N mute  •  P pause  •  R restart', 10, VIEW_H - 7);
+  if (state.flash && state.flashT > 0) {
+    ctx.fillStyle = '#ffb347';
+    ctx.font = 'bold 12px monospace';
+    ctx.fillText(state.flash, 700, VIEW_H - 7);
+  }
 }
 
-function drawBanner(state, ctx) {
-  const b = state.banner;
-  if (!b || b.t <= 0) return;
-  const alpha = Math.min(1, b.t);
-  const scale = 1 + Math.max(0, b.t - 2.6) * 0.12;
+function drawPlanet(ctx, state, w, sx, sy) {
+  const open = isWorldOpen(state.world, w);
+  // gravity well ring — the danger you can see
+  ctx.strokeStyle = 'rgba(255,93,93,0.13)';
+  ctx.setLineDash([4, 7]);
+  ctx.beginPath();
+  ctx.arc(sx, sy, w.r * 3.4, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  wobblyCircle(ctx, sx, sy, w.r, w.seed);
+  ctx.fillStyle = open ? 'rgba(20,30,55,0.92)' : 'rgba(14,18,30,0.92)';
+  ctx.fill();
+  ctx.strokeStyle = open ? w.color : '#55617a';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.lineWidth = 1;
+  wobblyCircle(ctx, sx, sy, w.r * 0.55, w.seed + 40);
+  ctx.strokeStyle = 'rgba(230,238,255,0.25)';
+  ctx.stroke();
+  if (w.surveyed > 0) {
+    ctx.strokeStyle = '#ffd34d';
+    ctx.beginPath();
+    ctx.arc(sx, sy, w.r + 6, -Math.PI / 2, -Math.PI / 2 + (w.surveyed / 100) * Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.font = 'bold 11px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = open ? '#e6eeff' : '#7a8aa5';
+  ctx.fillText(w.name.toUpperCase(), sx, sy - w.r - 12);
+  ctx.font = '10px monospace';
+  ctx.fillStyle = '#8fa8c8';
+  ctx.fillText(w.au.toFixed(2) + ' AU • ' + SECTORS[w.sector].name, sx, sy + w.r + 16);
+  if (!open) {
+    ctx.fillStyle = '#ffb347';
+    ctx.fillText('SEALED — chart more to open', sx, sy + w.r + 29);
+  } else if (w.surveyed >= 100) {
+    ctx.fillStyle = '#ffd34d';
+    ctx.fillText('◆◆ charted', sx, sy + w.r + 29);
+  }
+  ctx.textAlign = 'left';
+}
+
+function drawShipShape(ctx, state, sx, sy, scale) {
+  const ship = state.ship;
+  const sail = sailIntegrity(ship);
   ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.translate(VIEW_W / 2 - SIDE_W / 2, 150);
+  ctx.translate(sx, sy);
   ctx.scale(scale, scale);
-  ctx.fillStyle = 'rgba(6,12,26,0.85)';
-  const w = 640;
-  ctx.fillRect(-w / 2, -34, w, 76);
+  // woven sail: six vertical panels, crosshatched, tinted by damage
+  const sw = 46, sh = 40;
+  for (let i = 0; i < 6; i++) {
+    const v = ship.panels[i];
+    const px = -sw / 2 + (sw / 6) * i;
+    const hue = v > 60 ? '150,200,255' : v > 30 ? '255,179,71' : '255,93,93';
+    ctx.fillStyle = 'rgba(' + hue + ',0.30)';
+    ctx.beginPath();
+    ctx.moveTo(px, -sh);
+    ctx.lineTo(px + sw / 6, -sh + 4);
+    ctx.lineTo(px + sw / 6, 2);
+    ctx.lineTo(px, 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(230,238,255,0.35)';
+    ctx.beginPath();
+    for (let k = 1; k < 3; k++) {
+      ctx.moveTo(px + 1, -sh + (sh / 3) * k);
+      ctx.lineTo(px + sw / 6 - 1, -sh + (sh / 3) * k + 1);
+    }
+    ctx.stroke();
+    // frayed threads hang off a torn panel
+    if (v < 55) {
+      ctx.strokeStyle = 'rgba(255,120,120,0.8)';
+      ctx.beginPath();
+      for (let t = 0; t < 3; t++) {
+        const tx = px + 2 + t * 3;
+        ctx.moveTo(tx, 2);
+        ctx.lineTo(tx + (t - 1) * 2, 2 + 4 + (55 - v) / 8);
+      }
+      ctx.stroke();
+    }
+  }
+  ctx.strokeStyle = '#e6eeff';
+  ctx.strokeRect(-sw / 2, -sh, sw, sh + 2);
+  // hull
+  ctx.fillStyle = '#dfe8fa';
+  ctx.beginPath();
+  ctx.moveTo(14, 8);
+  ctx.lineTo(-10, 2);
+  ctx.lineTo(-14, 12);
+  ctx.lineTo(8, 14);
+  ctx.closePath();
+  ctx.fill();
+  if (ship.thrusting) {
+    ctx.fillStyle = '#ffb347';
+    ctx.beginPath();
+    ctx.moveTo(-14, 6);
+    ctx.lineTo(-26 - Math.random() * 8, 9);
+    ctx.lineTo(-14, 12);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+  if (sail < 99.95) {
+    ctx.font = 'bold 10px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = sail < 30 ? '#ff5d5d' : '#ffb347';
+    ctx.fillText('SAIL ' + sail.toFixed(1) + '%', sx, sy + 34 * scale);
+    ctx.textAlign = 'left';
+  }
+}
+
+function drawWorld(ctx, state) {
+  const camX = state.camX, camY = state.camY;
+  ctx.save();
+  ctx.translate(-camX, -camY + TOP_H);
+  // starfield (deterministic)
+  ctx.fillStyle = 'rgba(200,215,255,0.5)';
+  for (let i = 0; i < 130; i++) {
+    const x = (i * 977) % 3600, y = (i * 613) % 2400;
+    if (x > camX - 20 && x < camX + 1000 && y > camY - 20 && y < camY + 780) ctx.fillRect(x, y, 2, 2);
+  }
+  // sector rings around the Loomstar
+  for (let i = 0; i < 3; i++) {
+    ctx.strokeStyle = 'rgba(120,150,210,0.16)';
+    ctx.setLineDash([10, 12]);
+    ctx.beginPath();
+    ctx.arc(STAR_X, STAR_Y, SECTORS[i].maxR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(140,165,215,0.55)';
+    ctx.font = 'bold 12px monospace';
+    ctx.fillText(SECTORS[i + 1].name, STAR_X - SECTORS[i].maxR * 0.72, STAR_Y - SECTORS[i].maxR * 0.72);
+  }
+  ctx.fillStyle = 'rgba(140,165,215,0.55)';
+  ctx.font = 'bold 12px monospace';
+  ctx.fillText(SECTORS[0].name, STAR_X + 120, STAR_Y - 330);
+  // the Loomstar
+  const pulse = 26 + Math.sin(state.time * 2) * 3;
+  const grad = ctx.createRadialGradient(STAR_X, STAR_Y, 2, STAR_X, STAR_Y, pulse * 3);
+  grad.addColorStop(0, 'rgba(255,220,150,0.95)');
+  grad.addColorStop(0.35, 'rgba(255,170,80,0.45)');
+  grad.addColorStop(1, 'rgba(255,140,60,0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(STAR_X, STAR_Y, pulse * 3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#ffe9b0';
+  ctx.font = 'bold 11px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('THE LOOMSTAR', STAR_X, STAR_Y + pulse + 18);
+  ctx.textAlign = 'left';
+  // pickups drift with their planets
+  for (const p of state.world.pickups) {
+    if (p.taken) continue;
+    const pos = pickupPos(state.world, p);
+    if (pos.x < camX - 30 || pos.x > camX + 1010 || pos.y < camY - 30 || pos.y > camY + 790) continue;
+    ctx.fillStyle = p.kind === 'ore' ? '#ffb347' : p.kind === 'sungas' ? '#7df9ff' : '#e8b4f0';
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, p.kind === 'fiber' ? 4 : 3.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  for (const w of state.world.worlds) {
+    const c = planetPos(w, state.time);
+    if (c.x < camX - 130 || c.x > camX + 1110 || c.y < camY - 130 || c.y > camY + 890) continue;
+    drawPlanet(ctx, state, w, c.x, c.y);
+  }
+  for (const s of state.world.stations) {
+    ctx.strokeStyle = '#7df9ff';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(s.x - 11, s.y - 11, 22, 22);
+    ctx.lineWidth = 1;
+    ctx.fillStyle = '#7df9ff';
+    ctx.font = 'bold 10px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(s.name.toUpperCase(), s.x, s.y - 18);
+    ctx.textAlign = 'left';
+  }
+  // autopilot stitch line
+  if (state.navTarget) {
+    ctx.strokeStyle = 'rgba(255,211,77,0.65)';
+    ctx.setLineDash([6, 6]);
+    ctx.beginPath();
+    ctx.moveTo(state.ship.x, state.ship.y);
+    ctx.lineTo(state.navTarget.x, state.navTarget.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  // ship trail
+  ctx.strokeStyle = 'rgba(150,190,255,0.4)';
+  ctx.beginPath();
+  state.ship.trail.forEach((p, i) => { if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y); });
+  ctx.stroke();
+  // the Unravellers
+  if (state.raider.active) {
+    ctx.fillStyle = '#ff5d7a';
+    ctx.beginPath();
+    ctx.moveTo(state.raider.x + 12, state.raider.y);
+    ctx.lineTo(state.raider.x - 9, state.raider.y - 8);
+    ctx.lineTo(state.raider.x - 9, state.raider.y + 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.font = 'bold 10px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('UNRAVELLER', state.raider.x, state.raider.y - 14);
+    ctx.textAlign = 'left';
+  }
+  // scan ring
+  if (state.scan.active) {
+    ctx.strokeStyle = 'rgba(125,249,255,0.8)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(state.scan.x, state.scan.y, state.scan.r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(125,249,255,0.25)';
+    ctx.beginPath();
+    ctx.arc(state.scan.x, state.scan.y, state.scan.maxR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#7df9ff';
+    ctx.font = '11px monospace';
+    ctx.fillText('SCAN ' + Math.round(state.scan.r) + ' / ' + Math.round(state.scan.maxR), state.scan.x - 34, state.scan.y - state.scan.r - 8);
+  }
+  drawShipShape(ctx, state, state.ship.x, state.ship.y, 1);
+  // shear readout — the core rule, with numbers, while it happens
+  if (state.ship.shear > 0.03 && state.ship.nearest) {
+    const s = state.ship;
+    ctx.font = 'bold 12px monospace';
+    ctx.fillStyle = '#ff5d5d';
+    const d = Math.hypot(s.nearest.c.x - s.x, s.nearest.c.y - s.y);
+    ctx.fillText('GRAVITY SHEAR ' + s.shear.toFixed(2) + ' — SAIL FRAYING', s.x - 168, s.y - 64);
+    ctx.font = '11px monospace';
+    ctx.fillText('DIST ' + (d / PX_PER_AU).toFixed(2) + ' AU • ' + Math.round(s.tempK) + ' K' + (s.tempK > HEAT_FRAY_K ? ' • OVERHEAT ×2' : ''), s.x - 168, s.y - 48);
+    // snapped threads
+    ctx.strokeStyle = 'rgba(255,120,120,0.75)';
+    ctx.beginPath();
+    for (let i = 0; i < 5; i++) {
+      const a = state.time * 7 + i * 1.7;
+      ctx.moveTo(s.x + Math.cos(a) * 20, s.y + Math.sin(a) * 16);
+      ctx.lineTo(s.x + Math.cos(a) * (30 + (i % 3) * 7), s.y + Math.sin(a) * (24 + (i % 3) * 6));
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawBanner(ctx, state) {
+  if (!state.banner) return;
+  const b = state.banner;
+  const w = 660, h = 74, x = (980 - w) / 2, y = 66;
+  ctx.fillStyle = 'rgba(8,10,24,0.92)';
+  ctx.fillRect(x, y, w, h);
   ctx.strokeStyle = '#ffd34d';
   ctx.lineWidth = 2;
-  ctx.strokeRect(-w / 2, -34, w, 76);
+  ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+  ctx.lineWidth = 1;
   ctx.fillStyle = '#ffd34d';
-  ctx.font = 'bold 26px monospace';
+  ctx.font = 'bold 19px monospace';
   ctx.textAlign = 'center';
-  ctx.fillText(b.text, 0, 0);
-  ctx.fillStyle = '#dfe9ff';
-  ctx.font = '13px monospace';
-  ctx.fillText(b.sub || '', 0, 24);
-  ctx.restore();
+  ctx.fillText(b.title.slice(0, 52), x + w / 2, y + 31);
+  ctx.fillStyle = '#c8d6ee';
+  ctx.font = '12px monospace';
+  ctx.fillText(b.sub.slice(0, 74), x + w / 2, y + 55);
   ctx.textAlign = 'left';
 }
 
-function drawTitle(state, ctx) {
-  drawSpace(state, ctx);
-  ctx.fillStyle = 'rgba(3,6,16,0.78)';
+function drawTitle(ctx, state) {
+  ctx.fillStyle = 'rgba(3,5,14,0.88)';
   ctx.fillRect(0, 0, VIEW_W, VIEW_H);
-  ctx.fillStyle = '#ff9a3c';
-  ctx.font = 'bold 52px monospace';
   ctx.textAlign = 'center';
-  ctx.fillText(GAME_NAME, VIEW_W / 2, 170);
-  ctx.fillStyle = '#ffd34d';
-  ctx.font = 'bold 20px monospace';
-  ctx.fillText('14 WORLDS  •  16 MISSIONS  •  9 UPGRADES  •  12 ACHIEVEMENTS', VIEW_W / 2, 210);
-  ctx.fillStyle = '#fff';
+  ctx.fillStyle = '#ffb347';
+  ctx.font = 'bold 54px monospace';
+  ctx.fillText(GAME_NAME, VIEW_W / 2, 190);
+  ctx.fillStyle = '#e6eeff';
   ctx.font = '16px monospace';
-  ctx.fillText(GAME_TAGLINE, VIEW_W / 2, 250);
-  ctx.fillStyle = '#dfe9ff';
+  ctx.fillText('Starlight fills your woven sail, but every close pass frays it —', VIEW_W / 2, 238);
+  ctx.fillText('mend it with what the planets give you.', VIEW_W / 2, 262);
+  ctx.fillStyle = '#8fa8c8';
   ctx.font = '14px monospace';
-  ctx.fillText('Fuel burns. The flare tide raises fuel prices +2cr every Sol.', VIEW_W / 2, 290);
-  ctx.fillText('Survey worlds, sell ore and helium-3, buy upgrades — and get home', VIEW_W / 2, 314);
-  ctx.fillText('before Sol 6 ends. The VOID CHOIR hunts the Far Belt.', VIEW_W / 2, 338);
-  ctx.fillStyle = '#7dff9a';
-  ctx.font = 'bold 15px monospace';
-  ctx.fillText("TODAY'S PRICES — FUEL 8cr/10u  •  ORE 12cr  •  HELIUM-3 30cr  •  DATA 15cr", VIEW_W / 2, 392);
-  ctx.fillStyle = '#fff';
-  ctx.font = '14px monospace';
-  ctx.fillText('WASD thrust  •  E scan  •  F dock  •  Click a world to autopilot  •  X emergency fuel', VIEW_W / 2, 440);
-  const pulse = 0.6 + 0.4 * Math.sin(state.time * 3);
-  ctx.globalAlpha = pulse;
+  ctx.fillText('4 sectors  •  14 planets  •  28 discoveries  •  16 missions  •  9 upgrades  •  12 medals', VIEW_W / 2, 306);
+  ctx.fillStyle = '#aebdd6';
+  ctx.font = '13px monospace';
+  const lines = [
+    'You sail the THREADBARE, a ship whose sail is woven by hand.',
+    'Starlight recharges the sail in open space — but gravity shear near a',
+    'planet frays it, and past 900 K the fray doubles. Planets give fiber',
+    'to mend with, ore and sungas to sell, and 28 named discoveries.',
+    'Chart the whole Atlas before Sol 6 ends — or tear trying.',
+    '',
+    'WASD / ARROWS thrust   E scan   F dock / land   X field-mend',
+    'M star map   B atlas   CLICK a planet for autopilot',
+  ];
+  lines.forEach((l, i) => ctx.fillText(l, VIEW_W / 2, 356 + i * 22));
   ctx.fillStyle = '#ffd34d';
-  ctx.font = 'bold 22px monospace';
-  ctx.fillText('CLICK OR PRESS ENTER TO LAUNCH', VIEW_W / 2, 510);
-  ctx.globalAlpha = 1;
+  ctx.font = 'bold 18px monospace';
+  ctx.fillText('PRESS ENTER TO CAST OFF', VIEW_W / 2, 590);
   ctx.textAlign = 'left';
 }
 
-function drawShop(state, ctx) {
+function drawShop(ctx, state) {
   ctx.fillStyle = 'rgba(3,6,16,0.88)';
   ctx.fillRect(0, 0, VIEW_W, VIEW_H);
   const w = 680, h = 560, x = (VIEW_W - w) / 2, y = (VIEW_H - h) / 2;
   panel(ctx, x, y, w, h);
-  ctx.fillStyle = '#57d9ff';
-  ctx.font = 'bold 20px monospace';
-  ctx.fillText(state.shopStation.name.toUpperCase() + ' — TRADE & UPGRADES', x + 20, y + 34);
-  const prices = { fuel: fuelPrice(state.sol), ore: orePrice(state.sol), helium: heliumPrice(state.sol) };
-  ctx.fillStyle = '#fff';
-  ctx.font = '13px monospace';
-  ctx.fillText('Credits: ' + state.credits + 'cr   •   Fuel: ' + Math.floor(state.fuel) + '/' + state.fuelMax + '   •   Ore: ' + state.ore + '   •   Helium: ' + state.helium + '   •   Data: ' + state.data, x + 20, y + 60);
-  ctx.fillStyle = '#ffd34d';
-  ctx.fillText('TRADE  (Sol ' + state.sol + ' prices — fuel rises +2cr next Sol)', x + 20, y + 92);
-  ctx.fillStyle = '#dfe9ff';
-  ctx.font = '12px monospace';
-  const trades = [
-    '1  Buy 10 fuel — ' + prices.fuel + 'cr',
-    '2  Sell all ore — +' + (state.ore * prices.ore) + 'cr  (' + state.ore + ' × ' + prices.ore + 'cr)',
-    '3  Sell all helium-3 — +' + (state.helium * prices.helium) + 'cr  (' + state.helium + ' × ' + prices.helium + 'cr)',
-    '4  Sell all data — +' + (state.data * DATA_PRICE) + 'cr  (' + state.data + ' × ' + DATA_PRICE + 'cr)',
-  ];
-  let ty = y + 116;
-  for (const t of trades) { ctx.fillText(t, x + 20, ty); ty += 22; }
-  ctx.fillStyle = '#ffd34d';
-  ctx.font = 'bold 13px monospace';
-  ctx.fillText('UPGRADES  (click, or press 5–0 / Q / W / E)', x + 20, ty + 8);
-  ty += 34;
-  ctx.font = '12px monospace';
   state.shopRows = [];
-  const keys = ['5', '6', '7', '8', '9', '0', 'Q', 'W', 'E'];
-  state.upgrades.forEach((u, i) => {
-    const row = { x: x + 20, y: ty - 14, w: w - 40, h: 24, id: u.id };
-    state.shopRows.push(row);
-    ctx.fillStyle = u.owned ? '#7dff9a' : '#dfe9ff';
-    ctx.fillText('[' + keys[i] + ']  ' + u.name + ' — ' + u.cost + 'cr  ' + (u.owned ? 'OWNED ✓' : u.desc), x + 20, ty);
-    ty += 24;
-  });
-  ctx.fillStyle = '#8fa8c8';
+  const st = state.shopStation;
+  ctx.fillStyle = '#7df9ff';
+  ctx.font = 'bold 17px monospace';
+  ctx.fillText((st ? st.name : 'Loomyard').toUpperCase() + ' — TRADE & UPGRADES', x + 20, y + 32);
+  ctx.fillStyle = '#e6eeff';
   ctx.font = '12px monospace';
-  ctx.fillText('Press 1–4 to trade, click an upgrade to buy it, F / Esc to undock.', x + 20, y + h - 18);
+  ctx.fillText('Credits: ' + state.credits + 'cr  •  Light: ' + Math.floor(state.light) + '  •  Sail: ' + sailIntegrity(state.ship).toFixed(1) + '%  •  Ore: ' + state.ore + '  •  Sungas: ' + state.sungas + '  •  Fiber: ' + state.fiber + '  •  Charts: ' + state.data, x + 20, y + 56);
+  let ty = y + 84;
+  ctx.fillStyle = '#ffd34d';
+  ctx.font = 'bold 12px monospace';
+  ctx.fillText('TRADE  (Sol ' + state.sol + ' prices — light cells rise +2cr next Sol)', x + 20, ty);
+  ty += 8;
+  const sol = state.sol;
+  const rows = [
+    ['Digit1', '1  Buy 10 light — ' + lightPrice(sol) + 'cr'],
+    ['Digit2', '2  Sell all ore — +' + (state.ore * orePrice(sol)) + 'cr  (' + state.ore + ' × ' + orePrice(sol) + 'cr)'],
+    ['Digit3', '3  Sell all sungas — +' + (state.sungas * sungasPrice(sol)) + 'cr  (' + state.sungas + ' × ' + sungasPrice(sol) + 'cr)'],
+    ['Digit4', '4  Sell all charts — +' + (state.data * DATA_PRICE) + 'cr  (' + state.data + ' × ' + DATA_PRICE + 'cr)'],
+    ['Digit5', '5  Mend sail with all fiber — +' + (state.fiber * MEND_PER_FIBER) + '%  (' + state.fiber + ' fiber)'],
+  ];
+  ctx.font = '12px monospace';
+  for (const [code, label] of rows) {
+    ty += 20;
+    ctx.fillStyle = '#aebdd6';
+    ctx.fillText(label, x + 20, ty);
+    state.shopRows.push({ x: x + 14, y: ty - 14, w: w - 28, h: 18, code });
+  }
+  ty += 26;
+  ctx.fillStyle = '#ffd34d';
+  ctx.font = 'bold 12px monospace';
+  ctx.fillText('UPGRADES  (click, or press 6–0 / Q / W / E / T)', x + 20, ty);
+  ty += 8;
+  state.upgrades.forEach((u, i) => {
+    ty += 20;
+    const keyLabel = ['6', '7', '8', '9', '0', 'Q', 'W', 'E', 'T'][i];
+    ctx.fillStyle = u.owned ? '#7dff9a' : state.credits >= u.cost ? '#e6eeff' : '#7a8aa5';
+    ctx.font = '12px monospace';
+    ctx.fillText('[' + keyLabel + ']  ' + u.name + ' — ' + u.cost + 'cr' + (u.owned ? '  FITTED ✓' : '  ' + u.desc), x + 20, ty);
+    state.shopRows.push({ x: x + 14, y: ty - 14, w: w - 28, h: 18, code: UPGRADE_KEYS[i] });
+  });
+  ctx.fillStyle = state.flash && state.flashT > 0 ? '#ffb347' : '#8fa8c8';
+  ctx.font = '12px monospace';
+  ctx.fillText(state.flash && state.flashT > 0 ? state.flash : 'Press 1–5 to trade, click an upgrade to fit it, F / Esc to cast off.', x + 20, y + h - 16);
 }
 
-function drawEnd(state, ctx) {
-  ctx.fillStyle = 'rgba(3,6,16,0.82)';
-  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
-  const done = state.missions.filter((m) => m.done).length;
-  const got = state.achievements.filter((a) => a.got).length;
-  const score = state.credits + done * 100 + surveyedCount(state.world) * 50 + got * 40;
+function drawMap(ctx, state) {
+  ctx.fillStyle = '#050914';
+  ctx.fillRect(0, TOP_H, VIEW_W, VIEW_H - TOP_H);
+  const mx = 16, my = TOP_H + 14, mw = VIEW_W - SIDE_W - 32, mh = VIEW_H - TOP_H - HOT_H - 28;
+  const sc = Math.min(mw / 3600, mh / 2400);
+  const ox = mx + (mw - 3600 * sc) / 2, oy = my + (mh - 2400 * sc) / 2;
+  ctx.strokeStyle = 'rgba(90,130,190,0.5)';
+  ctx.strokeRect(mx, my, mw, mh);
+  for (let i = 0; i < 3; i++) {
+    ctx.strokeStyle = 'rgba(120,150,210,0.25)';
+    ctx.setLineDash([6, 8]);
+    ctx.beginPath();
+    ctx.arc(ox + STAR_X * sc, oy + STAR_Y * sc, SECTORS[i].maxR * sc, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
   ctx.fillStyle = '#ffd34d';
-  ctx.font = 'bold 40px monospace';
-  ctx.textAlign = 'center';
-  ctx.fillText(state.endReason === 'atlas' ? 'ATLAS COMPLETE!' : state.endReason === 'stranded' ? 'STRANDED IN THE DARK' : 'THE TIDE HAS TURNED', VIEW_W / 2, 180);
+  ctx.font = 'bold 12px monospace';
+  ctx.fillText('STAR MAP — 4 SECTORS, 14 PLANETS', mx + 10, my + 18);
+  SECTORS.forEach((s, i) => {
+    ctx.fillStyle = 'rgba(140,165,215,0.8)';
+    ctx.font = '11px monospace';
+    ctx.fillText(s.name + (i < 3 ? '  < ' + (SECTORS[i].maxR / PX_PER_AU).toFixed(1) + ' AU' : '  > 5.0 AU'), mx + 10, my + 40 + i * 15);
+  });
+  ctx.fillStyle = '#ffe9b0';
+  ctx.beginPath();
+  ctx.arc(ox + STAR_X * sc, oy + STAR_Y * sc, 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.font = '9px monospace';
+  ctx.fillText('LOOMSTAR', ox + STAR_X * sc - 20, oy + STAR_Y * sc - 9);
+  for (const w of state.world.worlds) {
+    const c = planetPos(w, state.time);
+    const px = ox + c.x * sc, py = oy + c.y * sc;
+    ctx.fillStyle = w.color;
+    ctx.beginPath();
+    ctx.arc(px, py, Math.max(3, w.r * sc), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#aebdd6';
+    ctx.font = '9px monospace';
+    ctx.fillText(w.name + ' ' + w.au.toFixed(1) + 'AU', px + 6, py + 3);
+  }
+  for (const s of state.world.stations) {
+    ctx.strokeStyle = '#7df9ff';
+    ctx.strokeRect(ox + s.x * sc - 4, oy + s.y * sc - 4, 8, 8);
+  }
   ctx.fillStyle = '#fff';
-  ctx.font = '18px monospace';
-  ctx.fillText('Final score: ' + score + '   •   Missions ' + done + '/16   •   Worlds surveyed ' + surveyedCount(state.world) + '/14', VIEW_W / 2, 230);
-  ctx.fillText('Credits ' + state.credits + 'cr   •   Survey stars ' + totalStars(state.world) + '/70   •   Achievements ' + got + '/12', VIEW_W / 2, 262);
-  ctx.fillStyle = '#dfe9ff';
-  ctx.font = '14px monospace';
-  const rank = score >= 2600 ? 'S — Master Surveyor' : score >= 2000 ? 'A — Seasoned Chartmaker' : score >= 1400 ? 'B — Solid Drifter' : score >= 800 ? 'C — Rookie Pilot' : 'D — Keep Flying';
-  ctx.fillText('Rank: ' + rank, VIEW_W / 2, 310);
-  ctx.fillText('Fuel burned: ' + Math.round(state.stats.fuelBurned) + 'u   •   Ore mined: ' + state.stats.oreMined + '   •   Scans: ' + state.stats.scans + '   •   Discoveries: ' + state.stats.discoveries, VIEW_W / 2, 342);
-  const pulse = 0.6 + 0.4 * Math.sin(state.time * 3);
-  ctx.globalAlpha = pulse;
+  ctx.beginPath();
+  ctx.arc(ox + state.ship.x * sc, oy + state.ship.y * sc, 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.font = 'bold 10px monospace';
+  ctx.fillText('YOU — the THREADBARE', ox + state.ship.x * sc + 8, oy + state.ship.y * sc + 3);
+  ctx.fillStyle = '#8fa8c8';
+  ctx.font = '12px monospace';
+  ctx.fillText('M / Esc — back to the sail', mx + 10, my + mh - 10);
+}
+
+function drawLanding(ctx, state) {
+  const w = state.landing;
+  ctx.fillStyle = '#070d1d';
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  // sky in the planet's colour, a hand-drawn horizon, the ship at rest
+  const grad = ctx.createLinearGradient(0, 0, 0, VIEW_H);
+  grad.addColorStop(0, '#0a1430');
+  grad.addColorStop(0.62, '#16264d');
+  grad.addColorStop(0.63, '#0d1526');
+  grad.addColorStop(1, '#0d1526');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  ctx.fillStyle = 'rgba(200,215,255,0.6)';
+  for (let i = 0; i < 90; i++) ctx.fillRect((i * 733) % VIEW_W, (i * 389) % 480, 2, 2);
+  ctx.strokeStyle = w.color;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let x = 0; x <= VIEW_W; x += 32) {
+    const y = 500 + Math.sin(x * 0.011 + w.seed) * 16 + Math.sin(x * 0.003 + w.seed * 2) * 22;
+    if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+  ctx.lineWidth = 1;
+  // the discovery artifact: a standing loom stone with woven threads
+  const ax = 830, ay = 396;
+  ctx.strokeStyle = '#ffd34d';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(ax, ay, 90, 92);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(255,211,77,0.6)';
+  ctx.beginPath();
+  for (let i = 1; i < 6; i++) {
+    ctx.moveTo(ax + (90 / 6) * i, ay + 4);
+    ctx.lineTo(ax + (90 / 6) * i, ay + 88);
+    ctx.moveTo(ax + 4, ay + (92 / 6) * i);
+    ctx.lineTo(ax + 86, ay + (92 / 6) * i);
+  }
+  ctx.stroke();
+  drawShipShape(ctx, state, 430, 458, 1.6);
+  ctx.textAlign = 'center';
   ctx.fillStyle = '#ffd34d';
-  ctx.font = 'bold 20px monospace';
-  ctx.fillText('PRESS R TO FLY AGAIN', VIEW_W / 2, 410);
-  ctx.globalAlpha = 1;
+  ctx.font = 'bold 30px monospace';
+  ctx.fillText('LANDED — ' + w.name.toUpperCase(), VIEW_W / 2, 120);
+  ctx.fillStyle = '#e6eeff';
+  ctx.font = '15px monospace';
+  ctx.fillText(w.au.toFixed(2) + ' AU • ' + SECTORS[w.sector].name + ' • charted ' + Math.round(w.surveyed) + '%', VIEW_W / 2, 150);
+  ctx.font = '16px monospace';
+  ctx.fillStyle = '#c07dff';
+  ctx.fillText('DISCOVERY: “' + w.discoveries[0].name + '”' + (w.discoveries[1].found ? '   •   “' + w.discoveries[1].name + '”' : ''), VIEW_W / 2, 196);
+  ctx.fillStyle = '#aebdd6';
+  ctx.font = '13px monospace';
+  ctx.fillText('The weavers who came before left their work standing. You gather ' + w.fiber + ' loom fiber from the site.', VIEW_W / 2, 226);
+  ctx.fillText('Fiber in hold: ' + state.fiber + '  •  Sail: ' + sailIntegrity(state.ship).toFixed(1) + '%  •  Mend at a loomyard: 1 fiber = +7%', VIEW_W / 2, 252);
+  ctx.fillStyle = '#ffd34d';
+  ctx.font = 'bold 15px monospace';
+  ctx.fillText('F / ESC — LIFT OFF', VIEW_W / 2, 620);
   ctx.textAlign = 'left';
 }
 
-export function fmtTime(sec) {
-  const s = Math.max(0, Math.ceil(sec));
-  return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+function drawAtlas(ctx, state) {
+  ctx.fillStyle = 'rgba(3,6,16,0.9)';
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  const w = 1080, h = 640, x = (VIEW_W - w) / 2, y = (VIEW_H - h) / 2;
+  panel(ctx, x, y, w, h);
+  ctx.fillStyle = '#ffd34d';
+  ctx.font = 'bold 18px monospace';
+  ctx.fillText('THE STAR ATLAS — ' + discoveryCount(state.world) + ' / 28 DISCOVERIES', x + 20, y + 34);
+  ctx.font = '11px monospace';
+  const worlds = state.world.worlds;
+  for (let col = 0; col < 2; col++) {
+    let ty = y + 66;
+    for (let i = col * 7; i < col * 7 + 7; i++) {
+      const wd = worlds[i];
+      const cx = x + 20 + col * 536;
+      ctx.fillStyle = wd.surveyed >= 100 ? '#ffd34d' : '#aebdd6';
+      ctx.font = 'bold 12px monospace';
+      ctx.fillText(wd.name, cx, ty);
+      ctx.fillStyle = '#8fa8c8';
+      ctx.font = '11px monospace';
+      ctx.fillText(wd.au.toFixed(2) + ' AU • ' + SECTORS[wd.sector].name + ' • ' + Math.round(wd.surveyed) + '%', cx + 130, ty);
+      ty += 15;
+      for (const d of wd.discoveries) {
+        ctx.fillStyle = d.found ? '#c07dff' : '#55617a';
+        ctx.fillText((d.found ? '● ' : '○ ') + (d.found ? '“' + d.name + '”' : 'an unnamed discovery'), cx + 14, ty);
+        ty += 14;
+      }
+      ty += 10;
+    }
+  }
+  let ty = y + h - 118;
+  ctx.fillStyle = '#ffd34d';
+  ctx.font = 'bold 12px monospace';
+  ctx.fillText('MEDALS  (' + state.medals.filter((a) => a.earned).length + '/12)', x + 20, ty);
+  ty += 6;
+  ctx.font = '11px monospace';
+  state.medals.forEach((a, i) => {
+    const cx = x + 20 + (i % 4) * 264;
+    const cy = ty + Math.floor(i / 4) * 16 + 14;
+    ctx.fillStyle = a.earned ? '#ffd34d' : '#55617a';
+    ctx.fillText((a.earned ? '◆ ' : '◇ ') + a.name, cx, cy);
+  });
+  ty += 62;
+  ctx.fillStyle = '#ffd34d';
+  ctx.font = 'bold 12px monospace';
+  ctx.fillText('UPGRADES FITTED  (' + state.upgrades.filter((u) => u.owned).length + '/9)', x + 20, ty);
+  ctx.fillStyle = '#aebdd6';
+  ctx.font = '11px monospace';
+  const owned = state.upgrades.filter((u) => u.owned).map((u) => u.name).join('  •  ') || 'none yet';
+  ctx.fillText(owned.slice(0, 120), x + 20, ty + 18);
+  ctx.fillStyle = '#8fa8c8';
+  ctx.fillText('B / Esc — back to the sail', x + 20, y + h - 12);
+}
+
+function drawEnd(ctx, state) {
+  ctx.fillStyle = 'rgba(3,5,14,0.9)';
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  ctx.textAlign = 'center';
+  const titles = {
+    atlas: 'THE ATLAS IS COMPLETE',
+    survivor: 'THE TIDE SETTLES',
+    torn: 'THE SAIL TORE',
+    adrift: 'ADRIFT IN THE DARK',
+  };
+  ctx.fillStyle = state.endReason === 'atlas' ? '#ffd34d' : '#e6eeff';
+  ctx.font = 'bold 40px monospace';
+  ctx.fillText(titles[state.endReason] || 'THE RUN ENDS', VIEW_W / 2, 190);
+  const medals = state.medals.filter((a) => a.earned).length;
+  const stars = state.world.worlds.reduce((n, w) => n + Math.round(w.surveyed / 20), 0);
+  const score = state.credits + state.missions.filter((m) => m.done).length * 100 + stars * 10 + medals * 40 + Math.round(sailIntegrity(state.ship)) * 2;
+  ctx.fillStyle = '#e6eeff';
+  ctx.font = '17px monospace';
+  ctx.fillText('Final score: ' + score + '   •   Missions ' + state.missions.filter((m) => m.done).length + '/16   •   Discoveries ' + discoveryCount(state.world) + '/28', VIEW_W / 2, 250);
+  ctx.fillText('Credits ' + state.credits + 'cr   •   Planets charted ' + state.world.worlds.filter((w) => w.surveyed >= 100).length + '/14   •   Medals ' + medals + '/12', VIEW_W / 2, 282);
+  ctx.fillStyle = '#8fa8c8';
+  ctx.font = '14px monospace';
+  ctx.fillText('Light burned: ' + Math.round(state.stats.lightBurned) + 'u   •   Ore gathered: ' + state.stats.oreGathered + '   •   Scans: ' + state.stats.scans + '   •   Sail frayed: ' + state.stats.frayTotal.toFixed(0) + '%', VIEW_W / 2, 322);
+  ctx.fillStyle = '#ffd34d';
+  ctx.font = 'bold 16px monospace';
+  ctx.fillText('PRESS R TO SAIL AGAIN', VIEW_W / 2, 380);
+  ctx.textAlign = 'left';
+}
+
+export function render(state, ctx) {
+  ctx.fillStyle = '#050914';
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  if (state.mode === 'map') {
+    drawTopBar(ctx, state);
+    drawMap(ctx, state);
+    return;
+  }
+  if (state.mode === 'landing') {
+    drawLanding(ctx, state);
+    return;
+  }
+  if (state.mode === 'atlas') {
+    drawAtlas(ctx, state);
+    return;
+  }
+  drawWorld(ctx, state);
+  drawTopBar(ctx, state);
+  drawSideBar(ctx, state);
+  drawLog(ctx, state);
+  drawLedger(ctx, state);
+  drawBanner(ctx, state);
+  if (state.mode === 'shop') drawShop(ctx, state);
+  if (state.mode === 'end') drawEnd(ctx, state);
+  if (state.mode === 'title') drawTitle(ctx, state);
+  if (state.paused && state.mode === 'play') {
+    ctx.fillStyle = 'rgba(3,5,14,0.6)';
+    ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 30px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('PAUSED', VIEW_W / 2, VIEW_H / 2);
+    ctx.textAlign = 'left';
+  }
+  drawHotkeys(ctx, state);
 }

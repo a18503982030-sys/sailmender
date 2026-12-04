@@ -1,80 +1,135 @@
-// EMBERLIGHT SURVEY — world.js: the sector itself.
-// A fixed seed lays out the same 14 worlds, 2 stations, anomaly sites and
-// ore fields every run, so routes are learnable and screenshots repeatable.
-import { MAP_W, MAP_H } from './config.js';
+// SAILMENDER — world.js: the woven sector.
+// Hand-written orbital mechanics: every planet circles the Loomstar on a
+// Kepler-style orbit — angular speed falls with the 3/2 power of the
+// orbital radius, so inner worlds hurry and outer worlds crawl. Each of
+// the 14 planets carries two named discoveries (28 in the Atlas), a
+// fiber yield, and a sector band by orbital radius. Positions are a pure
+// function of run time, so routes are learnable and shots repeatable.
+import { MAP_W, MAP_H, STAR_X, STAR_Y, PX_PER_AU, SECTORS } from './config.js';
 
-export function mulberry32(seed) {
-  let a = seed >>> 0;
+export function makeRng(seed) {
+  let s = seed >>> 0;
   return function () {
-    a |= 0; a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
   };
 }
 
-const WORLD_SPECS = [
-  // name, x, y, radius, kind, ore, helium, locked
-  ['Emberlight', 300, 1150, 46, 'ember', 0, 0, false],
-  ['Pale Tarn', 620, 700, 30, 'ice', 4, 1, false],
-  ['Rust Hollow', 700, 1650, 34, 'rock', 8, 0, false],
-  ['Blue Cinder', 1050, 1050, 38, 'gas', 2, 6, false],
-  ['Gravel Choir', 1150, 420, 26, 'rock', 9, 0, false],
-  ['Moth Lantern', 1400, 1750, 30, 'ice', 5, 2, false],
-  ['Copper Wake', 1700, 900, 32, 'rock', 10, 1, false],
-  ['Violet Shelf', 1900, 1450, 36, 'gas', 3, 7, false],
-  ['Ashen Gate', 2150, 600, 28, 'rock', 11, 0, true],
-  ['Quiet Reef', 2300, 1900, 34, 'ice', 6, 3, true],
-  ['Brass Thorn', 2600, 1100, 30, 'rock', 12, 1, true],
-  ['Hollow Mass', 2850, 700, 40, 'gas', 4, 9, true],
-  ['Last Lantern', 3050, 1750, 32, 'ice', 7, 4, true],
-  ['Kestrel Deep', 3300, 1200, 44, 'gas', 5, 12, true],
+// [name, orbitPx, angle0, radiusPx, color, kind, fiber, ore, sungas, outer discovery, deep discovery]
+const WORLD_DEFS = [
+  ['Emberlight', 300, 0.6, 26, '#ffb347', 'home', 3, 6, 0,
+    'The First Loom', 'Charter of the Weavers'],
+  ['Rust Hollow', 380, 2.4, 22, '#e07a4a', 'ore', 2, 14, 0,
+    'The Sunken Anvil', 'Vein of Listening Iron'],
+  ['Pale Tarn', 460, 4.4, 20, '#9fd8e8', 'ice', 3, 4, 2,
+    'The Mirror Fen', 'A Oar Frozen Mid-Stroke'],
+  ['Blue Cinder', 560, 1.2, 24, '#7a9fff', 'gas', 2, 3, 8,
+    'The Singing Stacks', 'A Choir of Blue Flames'],
+  ['Gravel Choir', 640, 3.4, 21, '#c9b18a', 'ore', 3, 16, 0,
+    'The Pebble Mass', 'Graves of the First Weavers'],
+  ['Moth Lantern', 740, 5.5, 19, '#ffe9a3', 'ice', 2, 5, 3,
+    'The Moth Tithe', 'Lanterns That Burn Underwater'],
+  ['Copper Wake', 820, 0.2, 23, '#e89a5a', 'ore', 3, 15, 1,
+    'The Copper Furrow', 'A Plough Buried in Orbit'],
+  ['Violet Shelf', 920, 2.9, 25, '#b48ae8', 'gas', 2, 4, 9,
+    'The Violet Calm', 'Storms Braided Like Hair'],
+  ['Ashen Gate', 1010, 4.9, 22, '#a8a8b8', 'ore', 4, 12, 0,
+    'The Gate of Ash', 'Keys Melted Into the Lock'],
+  ['Quiet Reef', 1100, 1.7, 20, '#7ae8c9', 'ice', 3, 6, 4,
+    'The Drowned Bell', 'A Reef That Breathes'],
+  ['Brass Thorn', 1190, 3.9, 21, '#d8b45a', 'ore', 4, 13, 1,
+    'The Thorn Tithe', 'A Hedge Grown From Nails'],
+  ['Hollow Mass', 1290, 5.9, 24, '#c07dff', 'gas', 3, 3, 10,
+    'The Hollow Choir', 'A Moon Full of Sungas'],
+  ['Last Lantern', 1400, 0.9, 20, '#ffd34d', 'ice', 4, 5, 5,
+    'The Last Tithe Lamp', 'The Keeper’s Empty Chair'],
+  ['Kestrel Deep', 1520, 3.1, 27, '#ff8ab0', 'gas', 5, 6, 12,
+    'The Kestrel’s Roost', 'The Deep Where Sails Are Born'],
 ];
 
-export function buildWorld() {
-  const rng = mulberry32(7);
-  const stars = [];
-  for (let i = 0; i < 420; i++) {
-    stars.push({ x: rng() * MAP_W, y: rng() * MAP_H, r: 0.6 + rng() * 1.6, tw: rng() * 6.28 });
-  }
-  const worlds = WORLD_SPECS.map(([name, x, y, radius, kind, ore, helium, locked], i) => ({
-    id: 'w' + i, name, x, y, radius, kind, ore, helium,
-    locked, surveyed: 0, stars: 0, discovered: false,
-  }));
-  const stations = [
-    { id: 'st0', name: 'Emberlight Station', x: 300, y: 1150, radius: 58, home: true },
-    { id: 'st1', name: 'Far Belt Refinery', x: 2620, y: 1500, radius: 58, home: false },
-  ];
-  const anomalies = [
-    { id: 'a0', x: 950, y: 1450, found: false },
-    { id: 'a1', x: 2050, y: 1150, found: false },
-    { id: 'a2', x: 3150, y: 950, found: false },
-  ];
-  const oreFields = [];
-  for (let i = 0; i < 46; i++) {
-    const w = worlds[1 + Math.floor(rng() * 13)];
-    const a = rng() * 6.28, d = w.radius + 30 + rng() * 130;
-    oreFields.push({ x: w.x + Math.cos(a) * d, y: w.y + Math.sin(a) * d, kind: rng() < 0.72 ? 'ore' : 'helium', taken: false, pulse: rng() * 6.28 });
-  }
-  return { stars, worlds, stations, anomalies, oreFields, rng };
+export function sectorOf(orbitPx) {
+  for (let i = 0; i < SECTORS.length; i++) if (orbitPx <= SECTORS[i].maxR) return i;
+  return SECTORS.length - 1;
 }
 
-export function worldById(world, id) {
-  return world.worlds.find((w) => w.id === id);
+// Kepler: period in seconds for a full orbit; angular speed = 2π/period.
+export function orbitPeriod(orbitPx) {
+  return 260 * Math.pow(orbitPx / 300, 1.5);
+}
+
+export function planetPos(w, time) {
+  const a = w.angle0 + (2 * Math.PI * time) / orbitPeriod(w.orbit);
+  return { x: STAR_X + Math.cos(a) * w.orbit, y: STAR_Y + Math.sin(a) * w.orbit * 0.82, angle: a };
+}
+
+export function buildWorld() {
+  const rng = makeRng(7);
+  const worlds = WORLD_DEFS.map((d, i) => ({
+    id: i,
+    name: d[0],
+    orbit: d[1],
+    angle0: d[2],
+    r: d[3],
+    color: d[4],
+    kind: d[5],
+    fiber: d[6],
+    ore: d[7],
+    sungas: d[8],
+    discoveries: [
+      { name: d[9], found: false },
+      { name: d[10], found: false },
+    ],
+    au: d[1] / PX_PER_AU,
+    sector: sectorOf(d[1]),
+    surveyed: 0,
+    seed: Math.floor(rng() * 100000),
+  }));
+  const stations = [
+    { name: 'Emberlight Loomyard', x: STAR_X - 330, y: STAR_Y + 40, home: true },
+    { name: 'Far Belt Loomyard', x: STAR_X + 1080, y: STAR_Y - 620, home: false },
+  ];
+  const pickups = [];
+  for (const w of worlds) {
+    const total = w.ore + w.sungas + Math.floor(w.fiber / 2);
+    for (let i = 0; i < total; i++) {
+      const kind = i < w.ore ? 'ore' : (i < w.ore + w.sungas ? 'sungas' : 'fiber');
+      pickups.push({
+        planet: w.id,
+        kind,
+        ang: rng() * Math.PI * 2,
+        dist: w.r + 50 + rng() * 150,
+        taken: false,
+      });
+    }
+  }
+  return { worlds, stations, pickups, time: 0 };
+}
+
+export function pickupPos(world, p) {
+  const w = world.worlds[p.planet];
+  const c = planetPos(w, world.time);
+  return { x: c.x + Math.cos(p.ang) * p.dist, y: c.y + Math.sin(p.ang) * p.dist };
 }
 
 export function surveyedCount(world) {
   return world.worlds.filter((w) => w.surveyed >= 100).length;
 }
 
-export function totalStars(world) {
-  return world.worlds.reduce((s, w) => s + w.stars, 0);
+export function discoveryCount(world) {
+  let n = 0;
+  for (const w of world.worlds) for (const d of w.discoveries) if (d.found) n++;
+  return n;
 }
 
-// A world is locked until the player owns a scanner upgrade or has
-// surveyed enough of the near sector: distance itself is the reward gate.
-export function isWorldOpen(state, w) {
-  if (!w.locked) return true;
-  if (state.upgrades.some((u) => (u.id === 'scanner2' || u.id === 'scanner3') && u.owned)) return true;
-  return surveyedCount(state.world) >= 5;
+// Rich outer worlds unlock as the Atlas fills: gated by discoveries.
+export function isWorldOpen(world, w) {
+  if (w.orbit <= 1100) return true;
+  const found = discoveryCount(world);
+  if (w.name === 'Brass Thorn') return found >= 6;
+  if (w.name === 'Hollow Mass') return found >= 10;
+  if (w.name === 'Last Lantern') return found >= 14;
+  if (w.name === 'Kestrel Deep') return found >= 18;
+  return true;
 }
+
+export { MAP_W, MAP_H };

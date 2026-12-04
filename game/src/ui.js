@@ -1,107 +1,105 @@
-// EMBERLIGHT SURVEY — ui.js: keyboard, mouse and the shop counter.
-// Clicking is how the mouse plays: a world sets the autopilot, a station
-// opens trade, an upgrade row buys it. All clicks resolve against the same
-// canvas coordinates the renderer draws in.
-import { VIEW_W, VIEW_H, fuelPrice, orePrice, heliumPrice, DATA_PRICE } from './config.js';
-import { nearestStation } from './ship.js';
-import { setMission } from './missions.js';
+// SAILMENDER — ui.js: keyboard, mouse and the loomyard counter.
+// Clicking is how the mouse plays: a planet sets the autopilot, an
+// upgrade row buys it. All clicks resolve against the same canvas
+// coordinates the renderer draws in.
+import { lightPrice, orePrice, sungasPrice, DATA_PRICE, MEND_PER_FIBER } from './config.js';
+import { buyUpgrade, shipLightMax, grantMedal } from './missions.js';
+import { sailIntegrity } from './ship.js';
 
-export function createInput() {
-  return { up: false, down: false, left: false, right: false };
+export function createInput(canvas) {
+  const input = { keys: new Set(), onKey: null };
+  addEventListener('keydown', (ev) => {
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(ev.code)) ev.preventDefault();
+    if (!ev.repeat) {
+      input.keys.add(ev.code);
+      if (input.onKey) input.onKey(ev.code);
+    } else {
+      input.keys.add(ev.code);
+    }
+  });
+  addEventListener('keyup', (ev) => input.keys.delete(ev.code));
+  return input;
 }
 
-export function canvasPoint(canvas, clientX, clientY) {
-  const r = canvas.getBoundingClientRect();
+export function canvasPoint(canvas, ev) {
+  const rect = canvas.getBoundingClientRect();
   return {
-    x: (clientX - r.left) * (VIEW_W / r.width),
-    y: (clientY - r.top) * (VIEW_H / r.height),
+    x: (ev.clientX - rect.left) * (canvas.width / rect.width),
+    y: (ev.clientY - rect.top) * (canvas.height / rect.height),
   };
 }
 
-export function screenToWorld(state, px, py) {
-  const cam = state.cam || { x: 0, y: 0 };
-  return { x: px + cam.x, y: py + cam.y };
-}
+export const UPGRADE_KEYS = ['Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0', 'KeyQ', 'KeyW', 'KeyE', 'KeyT'];
 
-export function handleClick(state, px, py, actions) {
-  if (state.mode === 'title') { actions.launch(); return; }
-  if (state.mode === 'end') { actions.restart(); return; }
-  if (state.mode === 'shop') {
-    for (const row of state.shopRows || []) {
-      if (px >= row.x && px <= row.x + row.w && py >= row.y && py <= row.y + row.h) {
-        actions.buy(row.id);
-        return;
-      }
-    }
+export function trade(state, code, fx) {
+  const sol = state.sol;
+  const priceMul = state.upgrades.some((u) => u.id === 'refinery' && u.owned) ? 1.2 : 1;
+  if (code === 'Digit1') {
+    const max = shipLightMax(state);
+    if (state.light >= max) { state.flash = 'Light store full.'; return; }
+    const cost = lightPrice(sol);
+    if (state.credits < cost) { state.flash = 'Not enough credits for light cells.'; return; }
+    state.credits -= cost;
+    state.light = Math.min(max, state.light + 10);
+    fx.log('Bought 10 light (−' + cost + 'cr).');
+    fx.sfx('buy');
     return;
   }
-  if (state.mode !== 'play') return;
-  const w = screenToWorld(state, px, py);
-  // A world click sets the autopilot; a station click docks or flies there.
-  for (const world of state.world.worlds) {
-    if (Math.hypot(w.x - world.x, w.y - world.y) < world.radius + 14) {
-      state.navTarget = { x: world.x, y: world.y, name: world.name };
-      state.flash = 'Autopilot set: ' + world.name + '.';
-      return;
-    }
-  }
-  for (const st of state.world.stations) {
-    if (Math.hypot(w.x - st.x, w.y - st.y) < 90) {
-      const near = nearestStation(state);
-      if (near.station === st && near.dist < 130) actions.openShop(st);
-      else { state.navTarget = { x: st.x, y: st.y, name: st.name }; state.flash = 'Autopilot set: ' + st.name + '.'; }
-      return;
-    }
-  }
-  state.navTarget = { x: w.x, y: w.y, name: 'deep space' };
-}
-
-// Trade counter: buying fuel and selling cargo, priced off today's ledger.
-export function trade(state, kind) {
-  const refinery = state.upgrades.some((u) => u.id === 'refinery' && u.owned) ? 1.2 : 1;
-  if (kind === 'fuel') {
-    const cost = fuelPrice(state.sol);
-    if (state.credits < cost) return 'Not enough credits for fuel.';
-    if (state.fuel >= state.fuelMax) return 'Tank already full.';
-    state.credits -= cost;
-    state.fuel = Math.min(state.fuelMax, state.fuel + 10);
-    return 'Bought 10 fuel for ' + cost + 'cr.';
-  }
-  if (kind === 'ore') {
-    if (state.ore <= 0) return 'No ore to sell.';
-    const gain = Math.round(state.ore * orePrice(state.sol) * refinery);
+  if (code === 'Digit2') {
+    if (state.ore <= 0) { state.flash = 'No ore to sell.'; return; }
+    const gain = Math.round(state.ore * orePrice(sol) * priceMul);
+    fx.log('Sold ' + state.ore + ' ore (+' + gain + 'cr).');
     state.credits += gain;
-    state.stats.dataSold += 0;
-    state.log.unshift({ sol: state.sol, text: 'Sold ' + state.ore + ' ore for +' + gain + 'cr.' });
-    state.log = state.log.slice(0, 8);
     state.ore = 0;
-    completeSaleMission(state);
-    return 'Sold ore for +' + gain + 'cr.';
+    state.stats.sales += 1;
+    grantMedal(state, 'firstsale', fx);
+    fx.sfx('sell');
+    return;
   }
-  if (kind === 'helium') {
-    if (state.helium <= 0) return 'No helium-3 to sell.';
-    const gain = Math.round(state.helium * heliumPrice(state.sol) * refinery);
+  if (code === 'Digit3') {
+    if (state.sungas <= 0) { state.flash = 'No sungas to sell.'; return; }
+    const gain = Math.round(state.sungas * sungasPrice(sol) * priceMul);
+    fx.log('Sold ' + state.sungas + ' sungas (+' + gain + 'cr).');
     state.credits += gain;
-    state.log.unshift({ sol: state.sol, text: 'Sold ' + state.helium + ' helium-3 for +' + gain + 'cr.' });
-    state.log = state.log.slice(0, 8);
-    state.helium = 0;
-    completeSaleMission(state);
-    return 'Sold helium-3 for +' + gain + 'cr.';
+    state.sungas = 0;
+    state.stats.sales += 1;
+    grantMedal(state, 'firstsale', fx);
+    fx.sfx('sell');
+    return;
   }
-  if (kind === 'data') {
-    if (state.data <= 0) return 'No survey data to sell.';
-    const gain = Math.round(state.data * DATA_PRICE * refinery);
-    state.stats.dataSold += state.data;
+  if (code === 'Digit4') {
+    if (state.data <= 0) { state.flash = 'No charts to sell.'; return; }
+    const gain = state.data * DATA_PRICE;
+    fx.log('Sold ' + state.data + ' charts (+' + gain + 'cr).');
     state.credits += gain;
-    state.log.unshift({ sol: state.sol, text: 'Sold ' + state.data + ' survey data for +' + gain + 'cr.' });
-    state.log = state.log.slice(0, 8);
+    state.stats.dataDelivered += state.data;
     state.data = 0;
-    completeSaleMission(state);
-    return 'Sold data for +' + gain + 'cr.';
+    state.stats.sales += 1;
+    grantMedal(state, 'firstsale', fx);
+    fx.sfx('sell');
+    return;
   }
-  return '';
+  if (code === 'Digit5') {
+    if (state.fiber <= 0) { state.flash = 'No fiber to mend with.'; return; }
+    if (sailIntegrity(state.ship) >= 99.9) { state.flash = 'The sail is whole.'; return; }
+    const used = state.fiber;
+    const gain = (used * MEND_PER_FIBER) / 6;
+    state.ship.panels = state.ship.panels.map((p) => Math.min(100, p + gain));
+    state.fiber = 0;
+    fx.log('Loomyard mended the sail with ' + used + ' fiber (+' + (used * MEND_PER_FIBER) + '%).');
+    fx.sfx('buy');
+    return;
+  }
+  const ui = UPGRADE_KEYS.indexOf(code);
+  if (ui >= 0 && state.upgrades[ui]) buyUpgrade(state, state.upgrades[ui].id, fx);
 }
 
-function completeSaleMission(state) {
-  setMission(state, 'sale', 1);
+export function handleClick(state, pt, fx) {
+  if (state.mode !== 'shop' || !state.shopRows) return;
+  for (const row of state.shopRows) {
+    if (pt.x >= row.x && pt.x <= row.x + row.w && pt.y >= row.y && pt.y <= row.y + row.h) {
+      trade(state, row.code, fx);
+      return;
+    }
+  }
 }
