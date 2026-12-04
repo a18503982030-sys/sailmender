@@ -1,6 +1,8 @@
-// SAILMENDER — log.js: the discovery log and the loom ledger.
+// SAILMENDER — discoveryLog.js: the discovery log and the loom ledger.
 // Every entry is stamped with its Sol and written from the same state
-// the HUD shows, so the log, the missions and the top bar never disagree.
+// the HUD shows, so the log, the missions and the gauges never
+// disagree. The ledger is the day's sums: prices, holdings, and what
+// selling everything aboard would bank before the tide turns.
 import { lightPrice, orePrice, sungasPrice, DATA_PRICE } from './config.js';
 
 export function addLog(state, text) {

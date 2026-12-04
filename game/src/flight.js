@@ -1,14 +1,68 @@
-// SAILMENDER — ship.js: thrust, drift, gravity, heat and the fray.
-// The physics is hand-written: planets pull the ship with an inverse
-// square law, and the same gravity shears the woven sail — the closer
-// and faster the pass, the harder the fray. Temperature follows the
-// star and the nearest planet; past 900 K the fray doubles. In open
-// starlight the sail recharges: the resource and the danger are one.
+// SAILMENDER — flight.js: how the THREADBARE flies.
+// applyThrust turns the helm (keys or autopilot) into acceleration and
+// burns light for every second of it; updateDrift then lets go —
+// hand-written gravity pulls the ship, drag settles it, and the same
+// gravity shears the woven sail: the closer and faster the pass, the
+// harder the fray. Temperature follows the star and the nearest
+// planet; past 900 K the fray doubles. In open starlight the sail
+// recharges — the resource and the danger are one.
 import {
   THRUST_ACCEL, DRAG, MAX_SPEED, LIGHT_BURN_THRUST, MAP_W, MAP_H,
   GRAVITY_MU, FRAY_RATE, HEAT_FRAY_K, LIGHT_RECHARGE,
 } from './config.js';
-import { planetPos } from './world.js';
+import { planetPos } from './sectors.js';
+import { frayPanel } from './sailIntegrity.js';
+
+export function applyThrust(state, input, dt) {
+  const ship = state.ship;
+  const up = shipUpgrades(state);
+  let ax = 0, ay = 0;
+  if (input.keys.has('KeyW') || input.keys.has('ArrowUp')) ay -= 1;
+  if (input.keys.has('KeyS') || input.keys.has('ArrowDown')) ay += 1;
+  if (input.keys.has('KeyA') || input.keys.has('ArrowLeft')) ax -= 1;
+  if (input.keys.has('KeyD') || input.keys.has('ArrowRight')) ax += 1;
+  if (state.navTarget) {
+    const dx = state.navTarget.x - ship.x, dy = state.navTarget.y - ship.y;
+    const d = Math.hypot(dx, dy);
+    if (d < 60) state.navTarget = null;
+    else { ax = dx / d; ay = dy / d; }
+  }
+  const mag = Math.hypot(ax, ay);
+  ship.thrusting = false;
+  if (mag > 0 && state.light > 0) {
+    ax /= mag; ay /= mag;
+    ship.vx += ax * THRUST_ACCEL * up.thrust * dt;
+    ship.vy += ay * THRUST_ACCEL * up.thrust * dt;
+    ship.angle = Math.atan2(ay, ax);
+    ship.thrusting = true;
+    const burn = LIGHT_BURN_THRUST * dt;
+    state.light = Math.max(0, state.light - burn);
+    state.stats.lightBurned += burn;
+  }
+  return ship;
+}
+
+export function updateDrift(state, dt) {
+  const ship = state.ship;
+  const up = shipUpgrades(state);
+  applyGravity(state, dt);
+  const dragF = Math.exp(-DRAG * dt);
+  ship.vx *= dragF;
+  ship.vy *= dragF;
+  const sp = Math.hypot(ship.vx, ship.vy);
+  if (sp > MAX_SPEED) { ship.vx *= MAX_SPEED / sp; ship.vy *= MAX_SPEED / sp; }
+  ship.x += ship.vx * dt;
+  ship.y += ship.vy * dt;
+  ship.x = Math.max(20, Math.min(MAP_W - 20, ship.x));
+  ship.y = Math.max(20, Math.min(MAP_H - 20, ship.y));
+  // open starlight recharges the sail — but not inside a gravity well
+  if (ship.shear <= 0.01) {
+    state.light = Math.min(up.lightMax, state.light + LIGHT_RECHARGE * up.scoop * dt);
+  }
+  ship.trail.push({ x: ship.x, y: ship.y });
+  if (ship.trail.length > 26) ship.trail.shift();
+  return ship;
+}
 
 export function newShip(x, y) {
   return {
@@ -38,11 +92,7 @@ export function shipUpgrades(state) {
   };
 }
 
-export function sailIntegrity(ship) {
-  return ship.panels.reduce((a, b) => a + b, 0) / ship.panels.length;
-}
-
-// Gravity + fray for one step. Returns the fray event (or null).
+// Gravity + fray for one step. Returns the fray event size (or 0).
 export function applyGravity(state, dt) {
   const ship = state.ship;
   let fx = 0, fy = 0, worst = null;
@@ -77,56 +127,11 @@ export function applyGravity(state, dt) {
     if (frayed > 0) {
       const ang = Math.atan2(worst.c.y - ship.y, worst.c.x - ship.x);
       const panel = ((Math.round(((ang + Math.PI) / (2 * Math.PI)) * 6) % 6) + 6) % 6;
-      ship.panels[panel] = Math.max(0, ship.panels[panel] - frayed * 2.2);
+      frayPanel(ship, panel, frayed * 2.2);
       state.stats.frayTotal += frayed;
     }
   }
   return frayed;
-}
-
-export function updateShip(state, input, dt) {
-  const ship = state.ship;
-  const up = shipUpgrades(state);
-  let ax = 0, ay = 0;
-  if (input.keys.has('KeyW') || input.keys.has('ArrowUp')) ay -= 1;
-  if (input.keys.has('KeyS') || input.keys.has('ArrowDown')) ay += 1;
-  if (input.keys.has('KeyA') || input.keys.has('ArrowLeft')) ax -= 1;
-  if (input.keys.has('KeyD') || input.keys.has('ArrowRight')) ax += 1;
-  if (state.navTarget) {
-    const dx = state.navTarget.x - ship.x, dy = state.navTarget.y - ship.y;
-    const d = Math.hypot(dx, dy);
-    if (d < 60) state.navTarget = null;
-    else { ax = dx / d; ay = dy / d; }
-  }
-  const mag = Math.hypot(ax, ay);
-  ship.thrusting = false;
-  if (mag > 0 && state.light > 0) {
-    ax /= mag; ay /= mag;
-    ship.vx += ax * THRUST_ACCEL * up.thrust * dt;
-    ship.vy += ay * THRUST_ACCEL * up.thrust * dt;
-    ship.angle = Math.atan2(ay, ax);
-    ship.thrusting = true;
-    const burn = LIGHT_BURN_THRUST * dt;
-    state.light = Math.max(0, state.light - burn);
-    state.stats.lightBurned += burn;
-  }
-  applyGravity(state, dt);
-  const dragF = Math.exp(-DRAG * dt);
-  ship.vx *= dragF;
-  ship.vy *= dragF;
-  const sp = Math.hypot(ship.vx, ship.vy);
-  if (sp > MAX_SPEED) { ship.vx *= MAX_SPEED / sp; ship.vy *= MAX_SPEED / sp; }
-  ship.x += ship.vx * dt;
-  ship.y += ship.vy * dt;
-  ship.x = Math.max(20, Math.min(MAP_W - 20, ship.x));
-  ship.y = Math.max(20, Math.min(MAP_H - 20, ship.y));
-  // open starlight recharges the sail — but not inside a gravity well
-  if (ship.shear <= 0.01) {
-    state.light = Math.min(up.lightMax, state.light + LIGHT_RECHARGE * up.scoop * dt);
-  }
-  ship.trail.push({ x: ship.x, y: ship.y });
-  if (ship.trail.length > 26) ship.trail.shift();
-  return ship;
 }
 
 export function nearestStation(state) {

@@ -3,15 +3,82 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SAILMENDER: Starlight fills your woven sail, but every close pass frays it — mend it with what the planets give you - 4 sectors, 14 planets, 28 discoveries, 12 medals</title>
+<title>SAILMENDER: Starlight fills your woven sail, but every close pass frays it — mend it with what the planets give you - 4 sectors, 14 planets, 28 discoveries, 9 upgrades</title>
 <style>
   html, body { margin: 0; padding: 0; background: #050914; height: 100%; overflow: hidden; }
   #wrap { display: flex; align-items: center; justify-content: center; height: 100vh; }
-  canvas { width: min(100vw, 160vh); height: min(100vh, 62.5vw); background: #050914; display: block; }
+  #stage { position: relative; width: min(100vw, 160vh); aspect-ratio: 1280 / 800; container-type: size; }
+  canvas { width: 100%; height: 100%; background: #050914; display: block; }
+  #hud { position: absolute; inset: 0; pointer-events: none; font-family: monospace; color: #e6eeff; }
+  #top-bar {
+    position: absolute; top: 0; left: 0; right: 0; height: 5.75%;
+    background: #0a1224; display: flex; align-items: stretch; gap: 1.2cqw;
+    padding: 0 0.9cqw; box-sizing: border-box; border-bottom: 1px solid rgba(90,130,190,0.4);
+  }
+  #game-name { display: flex; flex-direction: column; justify-content: center; }
+  #game-name .name { color: #ffb347; font-weight: bold; font-size: 1.3cqw; line-height: 1.05; }
+  #game-name .ship { color: #5a6b8a; font-size: 0.8cqw; }
+  .gauge { display: flex; flex-direction: column; justify-content: center; min-width: 6.5cqw; }
+  .gauge .gauge-label { color: #8fa8c8; font-size: 0.78cqw; letter-spacing: 0.08em; }
+  .gauge .gauge-value { font-weight: bold; font-size: 1.45cqw; line-height: 1.1; color: #ffd34d; }
+  .gauge .gauge-sub { color: #8fa8c8; font-size: 0.78cqw; }
+  .gauge .gauge-track { height: 0.42cqw; background: rgba(255,255,255,0.15); margin-top: 0.25cqw; }
+  .gauge .gauge-fill { height: 100%; background: #ffd34d; }
+  #sail-gauge .gauge-value { color: #7dff9a; }
+  #sail-gauge .gauge-fill { background: #7dff9a; }
+  .gauge.low .gauge-value { color: #ff5d5d; }
+  .gauge.low .gauge-fill { background: #ff5d5d; }
+  .readout { display: flex; flex-direction: column; justify-content: center; }
+  .readout .ro-label { color: #8fa8c8; font-size: 0.78cqw; letter-spacing: 0.08em; }
+  .readout .ro-value { font-weight: bold; font-size: 1.05cqw; color: #7dff9a; white-space: nowrap; }
+  #cargo-readout, #counts-readout { font-size: 0.92cqw; color: #aebdd6; white-space: nowrap; align-self: center; }
+  #discovery-log {
+    position: absolute; left: 0.6%; bottom: 3.6%; width: 33%;
+    background: rgba(6,12,26,0.86); border: 1px solid rgba(90,130,190,0.5);
+    padding: 0.7cqw 0.8cqw; box-sizing: border-box;
+  }
+  #discovery-log h3 { margin: 0 0 0.4cqw 0; color: #7df9ff; font-size: 0.95cqw; }
+  #discovery-log ul { margin: 0; padding: 0; list-style: none; }
+  #discovery-log li { font-size: 0.88cqw; color: #93a5c4; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #discovery-log li:first-child { color: #e6eeff; }
+  #route-preview {
+    position: absolute; top: 6.6%; left: 0.6%;
+    background: rgba(6,12,26,0.88); border: 1px solid rgba(255,211,77,0.65);
+    color: #ffd34d; font-weight: bold; font-size: 1.02cqw;
+    padding: 0.45cqw 0.8cqw; display: none;
+  }
+  #game-title-block {
+    position: absolute; top: 12%; left: 0; width: 76.5%; text-align: center; display: none;
+  }
+  #game-title-block .t-name { color: #ffb347; font-weight: bold; font-size: 3.1cqw; letter-spacing: 0.06em; text-shadow: 0 2px 14px rgba(0,0,0,0.8); }
+  #game-title-block .t-rule { color: #e6eeff; font-size: 1.08cqw; margin-top: 0.4cqw; text-shadow: 0 1px 8px rgba(0,0,0,0.9); }
+  #game-title-block .t-counts { color: #8fa8c8; font-size: 0.95cqw; margin-top: 0.35cqw; }
 </style>
 </head>
 <body>
-<div id="wrap"><canvas id="game" width="1280" height="800"></canvas></div>
+<div id="wrap">
+  <div id="stage">
+    <canvas id="game" width="1280" height="800"></canvas>
+    <div id="hud">
+      <div id="top-bar">
+        <div id="game-name"><span class="name">SAILMENDER</span><span class="ship">the THREADBARE</span></div>
+        <div class="gauge" id="sail-gauge"><span class="gauge-label">SAIL</span><span class="gauge-value">100.0%</span><div class="gauge-track"><div class="gauge-fill" id="sail-fill"></div></div></div>
+        <div class="gauge" id="fuel-gauge"><span class="gauge-label">FUEL — LIGHT</span><span class="gauge-value">100 / 100</span><div class="gauge-track"><div class="gauge-fill" id="fuel-fill"></div></div></div>
+        <div class="gauge" id="day-counter"><span class="gauge-label">DAYS</span><span class="gauge-value">SOL 1 / 6</span><span class="gauge-sub">2:00 LEFT</span></div>
+        <div class="readout"><span class="ro-label">CREDITS</span><span class="ro-value" id="credits-readout">120 cr</span></div>
+        <div class="readout" id="cargo-readout">ORE 0  •  SUNGAS 0  •  FIBER 2  •  CHARTS 0</div>
+        <div class="readout" id="counts-readout">MISSIONS 0/16  •  ATLAS 0/28  •  MEDALS 0/12</div>
+      </div>
+      <div id="route-preview"></div>
+      <div id="game-title-block">
+        <div class="t-name">SAILMENDER</div>
+        <div class="t-rule">Starlight fills your woven sail, but every close pass frays it — mend it with what the planets give you.</div>
+        <div class="t-counts">4 sectors  •  14 planets  •  28 discoveries  •  16 missions  •  9 upgrades  •  12 medals</div>
+      </div>
+      <div id="discovery-log"><h3>DISCOVERY LOG</h3><ul></ul></div>
+    </div>
+  </div>
+</div>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>

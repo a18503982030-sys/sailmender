@@ -1,17 +1,20 @@
-// SAILMENDER — render.js: everything the player sees.
-// One canvas, one source of truth: the HUD, the side bar, the log and
-// the ledger all read the same state object, so a screenshot can never
-// show a number the game does not actually hold. The look is hand-drawn:
-// wobbly planet outlines, a crosshatched woven sail whose six panels
-// tint with damage, stitched dashed routes, and a sail cross-section
-// panel that shows the ship's side profile and panel integrity.
+// SAILMENDER — render.js: everything the player sees on the canvas.
+// One source of truth: the world, the side bar and the ledger all read
+// the same state object the DOM gauges (hud.js) read, so a screenshot
+// can never show a number the game does not actually hold. The look is
+// hand-drawn: wobbly planet outlines, a crosshatched woven sail whose
+// six panels tint with damage, stitched dashed routes, and a sail
+// cross-section panel that shows the ship's side profile.
 import {
   VIEW_W, VIEW_H, GAME_NAME, GAME_RULE, RIVAL_NAME, RIVAL_TIP, SECTORS,
   STAR_X, STAR_Y, PX_PER_AU, HEAT_FRAY_K,
 } from './config.js';
-import { planetPos, pickupPos, isWorldOpen, discoveryCount, sectorOf } from './world.js';
-import { sailIntegrity, nearestStation } from './ship.js';
-import { ledgerLines } from './log.js';
+import { planetPos, pickupPos, sectorOf } from './sectors.js';
+import { isWorldOpen, discoveryCount } from './discoveries.js';
+import { sailIntegrity } from './sailIntegrity.js';
+import { nearestStation } from './flight.js';
+import { ledgerLines } from './discoveryLog.js';
+import { routeSummary } from './routePlanner.js';
 import { lightPrice, orePrice, sungasPrice, DATA_PRICE, MEND_PER_FIBER } from './config.js';
 import { UPGRADE_KEYS } from './ui.js';
 
@@ -45,44 +48,6 @@ function wobblyCircle(ctx, x, y, r, seed) {
     if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
   }
   ctx.closePath();
-}
-
-function drawTopBar(ctx, state) {
-  ctx.fillStyle = '#0a1224';
-  ctx.fillRect(0, 0, VIEW_W, TOP_H);
-  ctx.fillStyle = '#ffb347';
-  ctx.font = 'bold 15px monospace';
-  ctx.fillText(GAME_NAME, 12, 28);
-  ctx.font = '10px monospace';
-  ctx.fillStyle = '#5a6b8a';
-  ctx.fillText('the THREADBARE', 12, 40);
-  const sail = sailIntegrity(state.ship);
-  let x = 178;
-  const cell = (label, value, color, w) => {
-    ctx.fillStyle = '#8fa8c8';
-    ctx.font = '10px monospace';
-    ctx.fillText(label, x, 15);
-    ctx.fillStyle = color || '#fff';
-    ctx.font = 'bold 14px monospace';
-    ctx.fillText(value, x, 33);
-    x += w;
-  };
-  cell('SAIL', sail.toFixed(1) + '%', sail < 30 ? '#ff5d5d' : sail < 60 ? '#ffb347' : '#7dff9a', 92);
-  bar(ctx, x - 92, 38, 76, 4, sail / 100, sail < 30 ? '#ff5d5d' : '#7dff9a');
-  const lightMax = state.upgrades.some((u) => u.id === 'tank' && u.owned) ? 140 : 100;
-  cell('LIGHT', Math.floor(state.light) + '/' + lightMax, state.light < 20 ? '#ff5d5d' : '#ffd34d', 88);
-  cell('CREDITS', state.credits + 'cr', '#7dff9a', 92);
-  cell('ORE', String(state.ore), '#ffb347', 48);
-  cell('SUNGAS', String(state.sungas), '#7df9ff', 62);
-  cell('FIBER', String(state.fiber), '#e8b4f0', 52);
-  cell('CHARTS', String(state.data), '#c07dff', 58);
-  cell('SOL', state.sol + '/6', '#fff', 52);
-  cell('TIME', fmtTime(state.solTimeLeft), '#fff', 62);
-  const done = state.missions.filter((m) => m.done).length;
-  cell('MISSIONS', done + '/16', '#7dff9a', 82);
-  cell('ATLAS', discoveryCount(state.world) + '/28', '#ffd34d', 72);
-  const medals = state.medals.filter((a) => a.earned).length;
-  cell('MEDALS', medals + '/12', '#ffd34d', 70);
 }
 
 // the sail cross-section: side profile of the ship and its six panels
@@ -191,19 +156,6 @@ function drawSideBar(ctx, state) {
   }
   if (line) { ctx.fillText(line, x + 12, ly); ly += 12; }
   drawSailSection(ctx, state, x + 12, ly + 12, SIDE_W - 24);
-}
-
-function drawLog(ctx, state) {
-  const w = 424, h = 118, x = 8, y = VIEW_H - HOT_H - h - 6;
-  panel(ctx, x, y, w, h);
-  ctx.fillStyle = '#7df9ff';
-  ctx.font = 'bold 11px monospace';
-  ctx.fillText('DISCOVERY LOG', x + 10, y + 17);
-  ctx.font = '11px monospace';
-  state.log.slice(0, 6).forEach((e, i) => {
-    ctx.fillStyle = i === 0 ? '#e6eeff' : '#93a5c4';
-    ctx.fillText(('S' + e.sol + '  ' + e.text).slice(0, 60), x + 10, y + 36 + i * 14);
-  });
 }
 
 function drawLedger(ctx, state) {
@@ -460,6 +412,53 @@ function drawWorld(ctx, state) {
     ctx.fillStyle = '#7df9ff';
     ctx.font = '11px monospace';
     ctx.fillText('SCAN ' + Math.round(state.scan.r) + ' / ' + Math.round(state.scan.maxR), state.scan.x - 34, state.scan.y - state.scan.r - 8);
+  }
+  // route preview: the priced route to the planet under the helm —
+  // a stitched line and its fuel / days cost, before anyone commits
+  if (state.routeTarget && state.mode === 'play') {
+    const rt = state.routeTarget;
+    const c = planetPos(rt, state.time);
+    ctx.strokeStyle = 'rgba(255,211,77,0.8)';
+    ctx.setLineDash([8, 6]);
+    ctx.beginPath();
+    ctx.moveTo(state.ship.x, state.ship.y);
+    ctx.lineTo(c.x, c.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const s = routeSummary(state, rt);
+    ctx.font = 'bold 12px monospace';
+    ctx.fillStyle = '#ffd34d';
+    ctx.fillText('≈ ' + s.fuel + ' LIGHT • ' + s.days + (s.days === 1 ? ' SOL' : ' SOLS') + ' → ' + rt.name.toUpperCase(),
+      (state.ship.x + c.x) / 2 - 86, (state.ship.y + c.y) / 2 - 12);
+  }
+  // scan result card: what the ring is touching right now, named
+  if (state.scan.active) {
+    let bw = null, bc = null, bd = Infinity;
+    for (const w of state.world.worlds) {
+      if (w.surveyed <= 0 || w.surveyed >= 100) continue;
+      const c = planetPos(w, state.time);
+      const d = Math.hypot(c.x - state.scan.x, c.y - state.scan.y);
+      if (d <= state.scan.r + w.r && d < bd) { bd = d; bw = w; bc = c; }
+    }
+    if (bw) {
+      const w = bw;
+      const cardW = 268, cardH = 56;
+      let cx = Math.max(state.camX + 8, Math.min(state.camX + 980 - cardW - 8, bc.x + 34));
+      let cy = Math.max(state.camY + 8, Math.min(state.camY + 754 - cardH - 8, bc.y - 84));
+      ctx.fillStyle = 'rgba(6,14,26,0.92)';
+      ctx.fillRect(cx, cy, cardW, cardH);
+      ctx.strokeStyle = '#7df9ff';
+      ctx.strokeRect(cx + 0.5, cy + 0.5, cardW - 1, cardH - 1);
+      ctx.fillStyle = '#7df9ff';
+      ctx.font = 'bold 12px monospace';
+      ctx.fillText(w.name.toUpperCase() + ' — SURVEY ' + Math.round(w.surveyed) + '%', cx + 10, cy + 20);
+      ctx.fillStyle = '#e6eeff';
+      ctx.font = '11px monospace';
+      const next = w.surveyed < 50 ? w.discoveries[0] : w.discoveries[1];
+      ctx.fillText((w.surveyed < 50 ? 'OUTER DISCOVERY: ' : 'DEEP DISCOVERY: ') + next.name, cx + 10, cy + 38);
+      ctx.fillStyle = '#e8b4f0';
+      ctx.fillText('100% shakes loose ' + w.fiber + ' loom fiber', cx + 10, cy + 52);
+    }
   }
   drawShipShape(ctx, state, state.ship.x, state.ship.y, 1);
   // shear readout — the core rule, with numbers, while it happens
@@ -790,7 +789,6 @@ export function render(state, ctx) {
   ctx.fillStyle = '#050914';
   ctx.fillRect(0, 0, VIEW_W, VIEW_H);
   if (state.mode === 'map') {
-    drawTopBar(ctx, state);
     drawMap(ctx, state);
     return;
   }
@@ -803,9 +801,7 @@ export function render(state, ctx) {
     return;
   }
   drawWorld(ctx, state);
-  drawTopBar(ctx, state);
   drawSideBar(ctx, state);
-  drawLog(ctx, state);
   drawLedger(ctx, state);
   drawBanner(ctx, state);
   if (state.mode === 'shop') drawShop(ctx, state);

@@ -6,7 +6,7 @@
 // Fiber found on planets mends it. Heat (Kelvin) doubles the fray.
 export const GAME_NAME = 'SAILMENDER';
 export const GAME_RULE = 'Starlight fills your woven sail, but every close pass frays it — mend it with what the planets give you.';
-export const GAME_TITLE = 'SAILMENDER: Starlight fills your woven sail, but every close pass frays it — mend it with what the planets give you - 4 sectors, 14 planets, 28 discoveries, 12 medals';
+export const GAME_TITLE = 'SAILMENDER: Starlight fills your woven sail, but every close pass frays it — mend it with what the planets give you - 4 sectors, 14 planets, 28 discoveries, 9 upgrades';
 export const SHIP_NAME = 'THREADBARE';
 export const SECTOR_COUNT = 4;
 export const PLANET_COUNT = 14;

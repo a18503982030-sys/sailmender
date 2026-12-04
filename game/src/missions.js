@@ -1,9 +1,10 @@
-// SAILMENDER — missions.js: 16 missions, 9 upgrades, 12 medals.
+// SAILMENDER — missions.js: 16 missions and 12 medals.
 // Every discovery changes the next move: charting fills the Atlas,
 // fiber mends the sail, and the outer planets only open as the Atlas
-// grows — while the star flares harder every Sol.
+// grows — while the star flares harder every Sol. (The nine upgrades
+// themselves live in upgrades.js; their definitions in config.js.)
 import { MISSION_DEFS, UPGRADE_DEFS, MEDAL_DEFS, STAR_X, STAR_Y } from './config.js';
-import { surveyedCount } from './world.js';
+import { surveyedCount } from './sectors.js';
 
 export const MISSION_REWARDS = {
   launch: 70, survey3: 90, anomaly: 60, ore10: 80, sale: 60, helium5: 90,
@@ -34,25 +35,6 @@ export function grantMedal(state, id, fx) {
   a.earned = true;
   fx.banner('MEDAL: ' + a.name.toUpperCase(), a.desc);
   fx.sfx('medal');
-}
-
-export function buyUpgrade(state, id, fx) {
-  const u = state.upgrades.find((x) => x.id === id);
-  if (!u || u.owned) return false;
-  if (state.credits < u.cost) { state.flash = 'Not enough credits.'; return false; }
-  state.credits -= u.cost;
-  u.owned = true;
-  if (id === 'tank') state.light = Math.min(shipLightMax(state), state.light + 40);
-  fx.log('Fitted ' + u.name + ' (−' + u.cost + 'cr).');
-  fx.sfx('buy');
-  if (id === 'scanner2' || id === 'scanner3') setMission(state, 'scanner', 1);
-  if (id === 'engine') setMission(state, 'engine', 1);
-  if (state.upgrades.filter((x) => x.owned).length >= 5) grantMedal(state, 'upgrader', fx);
-  return true;
-}
-
-export function shipLightMax(state) {
-  return state.upgrades.some((u) => u.id === 'tank' && u.owned) ? 140 : 100;
 }
 
 export function tickMissions(state, fx) {

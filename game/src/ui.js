@@ -3,11 +3,12 @@
 // upgrade row buys it. All clicks resolve against the same canvas
 // coordinates the renderer draws in.
 import { lightPrice, orePrice, sungasPrice, DATA_PRICE, MEND_PER_FIBER } from './config.js';
-import { buyUpgrade, shipLightMax, grantMedal } from './missions.js';
-import { sailIntegrity } from './ship.js';
+import { buyUpgrade, shipLightMax } from './upgrades.js';
+import { grantMedal } from './missions.js';
+import { sailIntegrity, mendEvenly } from './sailIntegrity.js';
 
 export function createInput(canvas) {
-  const input = { keys: new Set(), onKey: null };
+  const input = { keys: new Set(), onKey: null, mouse: null };
   addEventListener('keydown', (ev) => {
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(ev.code)) ev.preventDefault();
     if (!ev.repeat) {
@@ -18,6 +19,7 @@ export function createInput(canvas) {
     }
   });
   addEventListener('keyup', (ev) => input.keys.delete(ev.code));
+  canvas.addEventListener('mousemove', (ev) => { input.mouse = canvasPoint(canvas, ev); });
   return input;
 }
 
@@ -83,8 +85,7 @@ export function trade(state, code, fx) {
     if (state.fiber <= 0) { state.flash = 'No fiber to mend with.'; return; }
     if (sailIntegrity(state.ship) >= 99.9) { state.flash = 'The sail is whole.'; return; }
     const used = state.fiber;
-    const gain = (used * MEND_PER_FIBER) / 6;
-    state.ship.panels = state.ship.panels.map((p) => Math.min(100, p + gain));
+    mendEvenly(state.ship, used * MEND_PER_FIBER);
     state.fiber = 0;
     fx.log('Loomyard mended the sail with ' + used + ' fiber (+' + (used * MEND_PER_FIBER) + '%).');
     fx.sfx('buy');

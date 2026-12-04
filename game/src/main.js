@@ -2,11 +2,14 @@
 // the systems together: the Sol clock, the flare tide, the Unravellers,
 // pickups, docking, landing, the sail fray and the end of the run.
 import { SOL_SECONDS, TOTAL_SOLS, KEYS, FIELD_MEND_FIBER, FIELD_MEND_GAIN, LAND_MAX_SPEED, STAR_X, STAR_Y } from './config.js';
-import { buildWorld, planetPos, pickupPos, discoveryCount } from './world.js';
-import { newShip, updateShip, nearestStation, nearestPlanet, sailIntegrity, shipUpgrades } from './ship.js';
-import { startScan, updateScan, foundDiscovery } from './scan.js';
+import { buildWorld, planetPos, pickupPos } from './sectors.js';
+import { discoveryCount } from './discoveries.js';
+import { newShip, applyThrust, updateDrift, nearestStation, nearestPlanet, shipUpgrades } from './flight.js';
+import { sailIntegrity, mendEvenly } from './sailIntegrity.js';
+import { scanBody, updateScan, revealAnomaly } from './scanner.js';
 import { newProgress, tickMissions, setMission, grantMedal } from './missions.js';
-import { addLog } from './log.js';
+import { addLog } from './discoveryLog.js';
+import { updateHud } from './hud.js';
 import { sfx, ensureAudio, toggleMute } from './audio.js';
 import { render } from './render.js';
 import { createInput, canvasPoint, handleClick, trade } from './ui.js';
@@ -30,6 +33,8 @@ export function createState() {
     ship: newShip(1550, 1240),
     world,
     navTarget: null,
+    routeTarget: null,
+    coverTitle: false,
     scan: { active: false, x: 0, y: 0, r: 0, maxR: 0 },
     banner: null,
     log: [],
@@ -161,8 +166,8 @@ function updatePickups(state, fx) {
 export function landOn(state, w, fx) {
   state.mode = 'landing';
   state.landing = w;
-  if (!w.discoveries[0].found) foundDiscovery(state, w, 0, fx);
-  if (!w.discoveries[1].found) foundDiscovery(state, w, 1, fx);
+  if (!w.discoveries[0].found) revealAnomaly(state, w, 0, fx);
+  if (!w.discoveries[1].found) revealAnomaly(state, w, 1, fx);
   if (!w.landed) {
     w.landed = true;
     state.fiber += w.fiber;
@@ -177,8 +182,7 @@ function fieldMend(state, fx) {
   if (sailIntegrity(state.ship) >= 99.9) { state.flash = 'The sail is whole.'; return; }
   if (state.fiber < FIELD_MEND_FIBER) { state.flash = 'Field mend needs ' + FIELD_MEND_FIBER + ' fiber.'; return; }
   state.fiber -= FIELD_MEND_FIBER;
-  const gain = FIELD_MEND_GAIN / 6;
-  state.ship.panels = state.ship.panels.map((p) => Math.min(100, p + gain));
+  mendEvenly(state.ship, FIELD_MEND_GAIN);
   fx.log('Field-mended the sail with ' + FIELD_MEND_FIBER + ' fiber (+' + FIELD_MEND_GAIN + '%).');
   fx.sfx('buy');
 }
@@ -206,7 +210,19 @@ function update(state, dt, input) {
     fx.banner('SOL ' + state.sol + ' — THE FLARE TIDE RISES', 'Light cells +2cr, fray +12% — sell before the tide turns.');
     fx.sfx('tide');
   }
-  updateShip(state, input, dt);
+  applyThrust(state, input, dt);
+  updateDrift(state, dt);
+  // the planet under the mouse gets a priced route preview
+  if (input.mouse) {
+    const wx = input.mouse.x + state.camX, wy = input.mouse.y - 46 + state.camY;
+    let best = null, bd = 120;
+    for (const w of state.world.worlds) {
+      const c = planetPos(w, state.time);
+      const d = Math.hypot(c.x - wx, c.y - wy);
+      if (d < bd) { bd = d; best = w; }
+    }
+    state.routeTarget = best;
+  }
   updateScan(state, dt, fx);
   updatePickups(state, fx);
   updateRaider(state, dt, fx);
@@ -269,7 +285,7 @@ function onKey(state, code, input) {
   if (state.paused) return;
   if (code === KEYS.map) { state.mode = 'map'; return; }
   if (code === KEYS.atlas) { state.mode = 'atlas'; return; }
-  if (code === KEYS.scan) { if (startScan(state)) fx.sfx('scan'); return; }
+  if (code === KEYS.scan) { if (scanBody(state)) fx.sfx('scan'); return; }
   if (code === KEYS.mend) { fieldMend(state, fx); return; }
   if (code === KEYS.dock) {
     const near = nearestStation(state);
@@ -319,6 +335,7 @@ export function boot(canvas) {
     applyShot(state, shot);
     state.frozen = true;
     render(state, ctx);
+    updateHud(state);
     document.title = 'SAILMENDER — ' + shot;
     window.SAILMENDER = { state, input };
     return { state, input };
@@ -330,6 +347,7 @@ export function boot(canvas) {
     last = now;
     update(state, dt, input);
     render(state, ctx);
+    updateHud(state);
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);

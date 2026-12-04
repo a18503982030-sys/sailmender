@@ -3,7 +3,7 @@
 // game writes: the HUD, the mission list, the log and the ledger all read
 // this state, so every number in a screenshot agrees with every other.
 // The game freezes on a preset (?shot=...) so the frame is repeatable.
-import { planetPos } from './world.js';
+import { planetPos } from './sectors.js';
 
 function setMission(state, id, progress, done) {
   const m = state.missions.find((x) => x.id === id);
@@ -103,6 +103,62 @@ export function applyShot(state, name) {
     state.banner = { title: 'GRAVITY SHEAR — THE SAIL IS FRAYING', sub: 'Hollow Mass at 0.11 AU • back off or burn through', t: 0.4 };
     state.raider = { active: true, x: state.ship.x - 330, y: state.ship.y + 210, vx: 0, vy: 0, warned: true, stripped: false, chaseT: 5 };
     state.navTarget = { x: 2882, y: 580 };
+    state.camX = Math.max(0, Math.min(3600 - 980, state.ship.x - 490));
+    state.camY = Math.max(0, Math.min(2400 - 754, state.ship.y - 377));
+    return;
+  }
+
+  if (name === 'cover') {
+    lateGame(state);
+    // the cover frame: t=144 puts five planets and the Loomstar in one
+    // 980x754 view — Emberlight, Rust Hollow, Pale Tarn, Gravel Choir,
+    // Ashen Gate. The ship thrusts across it toward Pale Tarn, its
+    // scan ring is biting into Rust Hollow (55% — one discovery named,
+    // the deep one still to come), and the route to Pale Tarn is
+    // priced on the dashed preview line.
+    // (The route target is Ashen Gate, clear of the ledger panel.)
+    state.time = 144;
+    state.world.time = 144;
+    const rust = state.world.worlds.find((w) => w.name === 'Rust Hollow');
+    rust.surveyed = 55;
+    rust.discoveries[1].found = false;
+    state.stats.discoveries = 24;
+    setMission(state, 'atlas', 24, false);
+    const tarn = state.world.worlds.find((w) => w.name === 'Ashen Gate');
+    state.ship.x = 1960;
+    state.ship.y = 1010;
+    state.ship.vx = 142;
+    state.ship.vy = -112;
+    state.ship.angle = Math.atan2(-112, 142);
+    state.ship.thrusting = true;
+    state.ship.trail = [];
+    for (let i = 0; i < 18; i++) state.ship.trail.push({ x: state.ship.x - i * 8.7, y: state.ship.y + i * 6.8 });
+    state.ship.panels = [82, 64, 91, 47, 76, 88];
+    state.ship.tempK = 402;
+    state.ship.shear = 0;
+    state.scan = { active: true, x: state.ship.x, y: state.ship.y, r: 210, maxR: 416 };
+    state.routeTarget = tarn;
+    state.coverTitle = true;
+    state.camX = 1550;
+    state.camY = 550;
+    return;
+  }
+  if (name === 'banner') {
+    lateGame(state);
+    const hollow = state.world.worlds.find((w) => w.name === 'Hollow Mass');
+    const c = planetPos(hollow, state.time);
+    state.ship.x = c.x - 26;
+    state.ship.y = c.y + 9;
+    state.ship.vx = 120;
+    state.ship.vy = -60;
+    state.ship.thrusting = true;
+    state.ship.trail = [];
+    for (let i = 0; i < 14; i++) state.ship.trail.push({ x: state.ship.x - i * 9, y: state.ship.y + i * 4 });
+    state.ship.panels = [58, 41, 77, 35, 66, 52];
+    state.ship.tempK = 503;
+    state.ship.shear = 0.44;
+    state.ship.nearest = { w: hollow, c, d: 27.5, shear: 0.44 };
+    state.banner = { title: 'DISCOVERY: THE HOLLOW CHOIR', sub: 'Hollow Mass  •  +3 charts  •  25 / 28 in the Atlas', t: 0.4 };
     state.camX = Math.max(0, Math.min(3600 - 980, state.ship.x - 490));
     state.camY = Math.max(0, Math.min(2400 - 754, state.ship.y - 377));
     return;

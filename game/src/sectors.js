@@ -1,11 +1,11 @@
-// SAILMENDER — world.js: the woven sector.
-// Hand-written orbital mechanics: every planet circles the Loomstar on a
-// Kepler-style orbit — angular speed falls with the 3/2 power of the
-// orbital radius, so inner worlds hurry and outer worlds crawl. Each of
-// the 14 planets carries two named discoveries (28 in the Atlas), a
-// fiber yield, and a sector band by orbital radius. Positions are a pure
+// SAILMENDER — sectors.js: the woven sector and its orbital mechanics.
+// Hand-written Kepler-style orbits: every planet circles the Loomstar
+// with an angular speed that falls with the 3/2 power of its orbital
+// radius, so inner worlds hurry and outer worlds crawl. The 14 planets
+// sit in four sector bands by orbital radius. Positions are a pure
 // function of run time, so routes are learnable and shots repeatable.
 import { MAP_W, MAP_H, STAR_X, STAR_Y, PX_PER_AU, SECTORS } from './config.js';
+import { discoveriesFor } from './discoveries.js';
 
 export function makeRng(seed) {
   let s = seed >>> 0;
@@ -75,10 +75,7 @@ export function buildWorld() {
     fiber: d[6],
     ore: d[7],
     sungas: d[8],
-    discoveries: [
-      { name: d[9], found: false },
-      { name: d[10], found: false },
-    ],
+    discoveries: discoveriesFor(d),
     au: d[1] / PX_PER_AU,
     sector: sectorOf(d[1]),
     surveyed: 0,
@@ -113,23 +110,6 @@ export function pickupPos(world, p) {
 
 export function surveyedCount(world) {
   return world.worlds.filter((w) => w.surveyed >= 100).length;
-}
-
-export function discoveryCount(world) {
-  let n = 0;
-  for (const w of world.worlds) for (const d of w.discoveries) if (d.found) n++;
-  return n;
-}
-
-// Rich outer worlds unlock as the Atlas fills: gated by discoveries.
-export function isWorldOpen(world, w) {
-  if (w.orbit <= 1100) return true;
-  const found = discoveryCount(world);
-  if (w.name === 'Brass Thorn') return found >= 6;
-  if (w.name === 'Hollow Mass') return found >= 10;
-  if (w.name === 'Last Lantern') return found >= 14;
-  if (w.name === 'Kestrel Deep') return found >= 18;
-  return true;
 }
 
 export { MAP_W, MAP_H };
