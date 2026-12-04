@@ -221,12 +221,17 @@ function drawPlanet(ctx, state, w, sx, sy) {
   ctx.fillStyle = open ? '#e6eeff' : '#7a8aa5';
   ctx.fillText(w.name.toUpperCase(), sx, sy - w.r - 12);
   // the far worlds wear their rarity on the chart — RARE gold,
-  // MYTHIC pink — so distance itself reads as value
+  // MYTHIC pink — so distance itself reads as value; a world riding
+  // the top edge wears its tag underneath instead, where the
+  // instrument bar cannot cover it
   const rarity = rarityBySectorDistance(w);
+  let tagBelow = false;
   if (open && rarity !== 'COMMON') {
     ctx.font = 'bold 9px monospace';
     ctx.fillStyle = rarity === 'MYTHIC' ? '#ff8ad8' : '#ffd34d';
-    ctx.fillText('◆ ' + rarity, sx, sy - w.r - 24);
+    if (sy - state.camY + 46 - w.r - 24 < 64) { ctx.fillText('◆ ' + rarity, sx, sy + w.r + 42); tagBelow = true; }
+    else ctx.fillText('◆ ' + rarity, sx, sy - w.r - 24);
+    ctx.font = '10px monospace';
   }
   ctx.font = '10px monospace';
   ctx.fillStyle = '#8fa8c8';
@@ -236,7 +241,7 @@ function drawPlanet(ctx, state, w, sx, sy) {
     ctx.fillText('SEALED — chart more to open', sx, sy + w.r + 29);
   } else if (w.surveyed >= 100) {
     ctx.fillStyle = '#ffd34d';
-    ctx.fillText('◆◆ charted', sx, sy + w.r + 29);
+    ctx.fillText('◆◆ charted', sx, sy + w.r + (tagBelow ? 55 : 29));
   }
   ctx.textAlign = 'left';
 }
